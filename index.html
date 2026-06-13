@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Production Schedule Tracker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #f5f4f1;
+  --surface: #ffffff;
+  --border: #e3e1db;
+  --border-mid: #cbc9c2;
+  --text: #18181b;
+  --text-muted: #6b6a66;
+  --text-faint: #9b9a96;
+  --accent: #1d4ed8;
+  --accent-bg: #eff6ff;
+  --accent-text: #1e40af;
+  --success: #065f46;
+  --success-bg: #ecfdf5;
+  --warning-bg: #fffbeb;
+  --warning: #92400e;
+  --danger: #b91c1c;
+  --danger-bg: #fef2f2;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.06);
+  --shadow: 0 1px 4px rgba(0,0,0,0.08);
+}
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; min-height: 100vh; }
+
+/* Header */
+.header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; height: 54px; position: sticky; top: 0; z-index: 200; box-shadow: var(--shadow-sm); }
+.logo { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+.logo-mark { width: 30px; height: 30px; background: var(--accent); border-radius: 7px; display: grid; place-items: center; }
+.logo-mark svg { width: 16px; height: 16px; fill: white; }
+.header-right { display: flex; align-items: center; gap: 8px; }
+
+/* Layout */
+.body { max-width: 1140px; margin: 0 auto; padding: 24px 20px; }
+
+/* Tabs */
+.tabs { display: flex; gap: 2px; background: var(--border); padding: 3px; border-radius: 10px; width: fit-content; margin-bottom: 22px; }
+.tab { padding: 6px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; border: none; background: transparent; color: var(--text-muted); transition: all 0.15s; }
+.tab.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+
+/* Cards */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 16px; }
+.card-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-faint); margin-bottom: 14px; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; height: 34px; border-radius: var(--radius); font-size: 13px; font-weight: 500; cursor: pointer; border: 1px solid var(--border-mid); background: var(--surface); color: var(--text); transition: all 0.15s; white-space: nowrap; }
+.btn:hover { background: var(--bg); }
+.btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+.btn-primary:hover { background: #1e40af; }
+.btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+/* Line selector */
+.line-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+.line-pill { padding: 5px 14px; border-radius: 99px; font-size: 12px; font-weight: 600; cursor: pointer; border: 1.5px solid var(--border-mid); background: var(--surface); color: var(--text-muted); transition: all 0.15s; }
+.line-pill:hover { border-color: var(--accent); color: var(--accent); }
+.line-pill.active { background: var(--accent); color: #fff; border-color: transparent; }
+
+/* Import zone */
+.import-zone { border: 2px dashed var(--border-mid); border-radius: var(--radius-lg); padding: 36px 20px; text-align: center; cursor: pointer; transition: all 0.2s; background: var(--bg); margin-bottom: 16px; }
+.import-zone:hover, .import-zone.drag-over { border-color: var(--accent); background: var(--accent-bg); }
+.import-zone svg { width: 40px; height: 40px; margin: 0 auto 12px; color: var(--text-faint); display: block; }
+.import-zone p { color: var(--text-muted); font-size: 13px; line-height: 1.7; }
+.import-zone strong { color: var(--text); }
+.import-zone input[type=file] { display: none; }
+
+/* Info banner */
+.info-banner { background: var(--accent-bg); border: 1px solid #bfdbfe; border-radius: var(--radius); padding: 11px 16px; font-size: 13px; color: var(--accent-text); margin-bottom: 16px; }
+.info-banner code { background: rgba(29,78,216,0.1); padding: 1px 5px; border-radius: 4px; font-family: monospace; font-size: 12px; }
+
+/* Alert */
+.alert { padding: 11px 16px; border-radius: var(--radius); font-size: 13px; margin-bottom: 16px; display: none; }
+.alert.show { display: block; }
+.alert-success { background: var(--success-bg); color: var(--success); border: 1px solid #a7f3d0; }
+.alert-error { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
+
+/* Metrics */
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.metric { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; }
+.metric-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); margin-bottom: 6px; }
+.metric-value { font-size: 26px; font-weight: 600; line-height: 1.1; }
+.metric-sub { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
+
+/* Current batch card */
+.current-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; margin-bottom: 16px; }
+.current-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.current-eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-faint); margin-bottom: 4px; }
+.current-name { font-size: 18px; font-weight: 600; }
+.current-detail { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
+.current-right { text-align: right; flex-shrink: 0; }
+.current-right .lbl { font-size: 11px; color: var(--text-faint); }
+.current-right .val { font-size: 13px; font-weight: 600; }
+
+/* Progress bar */
+.prog-bg { background: var(--border); border-radius: 99px; height: 8px; overflow: hidden; margin: 8px 0 4px; }
+.prog-fill { height: 100%; border-radius: 99px; transition: width 0.5s ease; }
+.prog-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-faint); }
+
+/* Timeline */
+.timeline-scroll { overflow-x: auto; }
+#timelineSvg { display: block; }
+
+/* Batch list */
+.batch-item { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.batch-item:last-child { border-bottom: none; }
+.batch-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.batch-info { flex: 1; min-width: 0; }
+.batch-name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.batch-meta { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.batch-right { text-align: right; flex-shrink: 0; min-width: 90px; }
+.badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+.badge-run { background: var(--accent-bg); color: var(--accent-text); }
+.badge-co { background: var(--warning-bg); color: var(--warning); }
+.badge-done { background: var(--success-bg); color: var(--success); }
+.badge-upcoming { background: var(--bg); color: var(--text-muted); border: 1px solid var(--border-mid); }
+
+/* Phase legend */
+.phase-legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.phase-legend-item { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted); }
+.phase-swatch { width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0; }
+
+/* Empty */
+.empty { text-align: center; padding: 48px 20px; color: var(--text-muted); }
+.empty svg { width: 44px; height: 44px; margin: 0 auto 12px; opacity: 0.25; display: block; }
+
+@media (max-width: 600px) {
+  .header { padding: 0 14px; }
+  .body { padding: 14px 12px; }
+  .metrics-grid { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body>
+
+<header class="header">
+  <div class="logo">
+    <div class="logo-mark">
+      <svg viewBox="0 0 16 16"><path d="M1 2h6v5H1V2zm8 0h6v2H9V2zm0 4h6v1H9V6zM1 9h6v5H1V9zm8 1h3v4H9v-4zm5 0h2v4h-2v-4z"/></svg>
+    </div>
+    Production Schedule Tracker
+  </div>
+  <div class="header-right">
+    <button class="btn btn-sm" onclick="downloadTemplate()">↓ Excel template</button>
+    <button class="btn btn-sm btn-primary" id="refreshBtn" onclick="refreshLive()" style="display:none">↻ Refresh</button>
+  </div>
+</header>
+
+<div class="body">
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('plan', this)">Import &amp; Plan</button>
+    <button class="tab" onclick="switchTab('live', this)">Live View</button>
+  </div>
+
+  <div id="alertEl" class="alert"></div>
+
+  <!-- PLAN TAB -->
+  <div id="tab-plan">
+    <div class="card">
+      <div class="card-title">Import from SAP export</div>
+      <div class="info-banner">
+        Drop your Excel export directly — the app reads the SAP columns automatically:
+        <code>Resource</code> · <code>Process Order</code> · <code>Material Description</code> ·
+        <code>Order Qty</code> · <code>Oper Numb</code> (4005 setup, 4010 run, 4020 cleanup) ·
+        <code>Latest Scheduled Start/Finish</code> dates and times.
+        Cleanup (4020) + next Setup (4005) are automatically combined into one changeover block.
+      </div>
+      <div class="import-zone" id="dropZone" onclick="document.getElementById('xlFile').click()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M9 13h6m-3-3v6M3 17V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
+        </svg>
+        <p><strong>Click to choose your SAP Excel file</strong> or drag and drop it here<br>
+        Supports .xlsx and .xls · Data stays in your browser — nothing is uploaded</p>
+        <input type="file" id="xlFile" accept=".xlsx,.xls" onchange="importFile(this)">
+      </div>
+      <div class="btn-row">
+        <button class="btn" onclick="loadBuiltIn()">Load demo data</button>
+      </div>
+    </div>
+
+    <div id="planContent" style="display:none">
+      <div class="card">
+        <div class="card-title">Select production line</div>
+        <div class="line-pills" id="linePills"></div>
+      </div>
+      <div class="card" id="schedulePreview">
+        <div class="card-title">Schedule preview</div>
+        <div id="previewList"></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="goLive()">View live tracking →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVE TAB -->
+  <div id="tab-live" style="display:none">
+    <div class="empty" id="liveEmpty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <p>Import a file and select a line to see live tracking.</p>
+    </div>
+    <div id="liveContent" style="display:none">
+      <div class="line-pills" id="livePills"></div>
+      <div class="metrics-grid" id="metrics"></div>
+      <div class="current-card" id="currentCard"></div>
+      <div class="card">
+        <div class="card-title">Timeline</div>
+        <div class="timeline-scroll"><svg id="timelineSvg"></svg></div>
+        <div class="phase-legend" id="phaseLegend"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Batch-by-batch progress</div>
+        <div id="batchList"></div>
+      </div>
+      <div style="margin-top:8px">
+        <span style="font-size:12px;color:var(--text-faint)" id="lastRefresh"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── Palette ────────────────────────────────────────────────────────────────
+const PALETTE = ['#2563eb','#0d9488','#d97706','#ea580c','#7c3aed','#db2777','#16a34a','#0891b2','#dc2626','#65a30d'];
+function lineColor(i) { return PALETTE[i % PALETTE.length]; }
+
+// ─── State ──────────────────────────────────────────────────────────────────
+let allLines   = {};   // { resourceCode: { desc, batches[] } }
+let activeLine = null; // currently selected resource code
+let lineIndex  = {};   // resourceCode → color index
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+function pad(n) { return String(n).padStart(2,'0'); }
+function fmtTime(d) { return d ? d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}) : '--'; }
+function fmtDT(d)   { return d ? d.toLocaleDateString([],{month:'short',day:'numeric'}) + ' ' + fmtTime(d) : '--'; }
+function fmtDur(ms) { const h=Math.floor(ms/3600000),m=Math.round((ms%3600000)/60000); return h ? `${h}h ${m}m` : `${m}m`; }
+function esc(s)     { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function uid()      { return 'i'+Math.random().toString(36).slice(2); }
+
+function showAlert(msg, type='success') {
+  const el = document.getElementById('alertEl');
+  el.textContent = msg;
+  el.className = `alert alert-${type} show`;
+  setTimeout(()=>el.classList.remove('show'), 5000);
+}
+
+// ─── Tab switching ───────────────────────────────────────────────────────────
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  document.getElementById('tab-plan').style.display = name==='plan' ? '' : 'none';
+  document.getElementById('tab-live').style.display = name==='live' ? '' : 'none';
+  document.getElementById('refreshBtn').style.display = name==='live' ? '' : 'none';
+  if (name==='live') refreshLive();
+}
+
+function goLive() {
+  const tabs = document.querySelectorAll('.tab');
+  tabs[0].classList.remove('active'); tabs[1].classList.add('active');
+  switchTab('live', null);
+}
+
+// ─── Excel import ────────────────────────────────────────────────────────────
+function importFile(input) {
+  const file = input.files[0];
+  if (file) readExcel(file);
+  input.value = '';
+}
+
+const dropZone = document.getElementById('dropZone');
+dropZone.addEventListener('dragover', e=>{ e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', ()=>dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', e=>{ e.preventDefault(); dropZone.classList.remove('drag-over'); const f=e.dataTransfer.files[0]; if(f) readExcel(f); });
+
+function readExcel(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const wb = XLSX.read(e.target.result, { type:'array', cellDates:true });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(ws, { defval:'' });
+      parseRows(rows);
+      showAlert(`Loaded ${file.name} — ${Object.keys(allLines).length} production line(s) found.`);
+    } catch(err) {
+      showAlert('Could not read file. Make sure it is a valid .xlsx export.', 'error');
+      console.error(err);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+// ─── Core parser ─────────────────────────────────────────────────────────────
+// Column mapping (flexible — find by header keyword)
+function findCol(headers, ...keywords) {
+  for (const kw of keywords) {
+    const h = headers.find(h => h && h.trim().toLowerCase().includes(kw.toLowerCase()));
+    if (h !== undefined) return h;
+  }
+  return null;
+}
+
+// SAP stores dates as Date objects (with cellDates:true) and times as HH:MM:SS strings
+function combineDateTime(dateVal, timeStr) {
+  if (!dateVal) return null;
+  let base;
+  if (dateVal instanceof Date) base = new Date(dateVal);
+  else if (typeof dateVal === 'number') {
+    // Excel serial: days since 1899-12-30
+    base = new Date(Math.round((dateVal - 25569) * 86400000));
+  } else return null;
+
+  if (timeStr && typeof timeStr === 'string') {
+    const parts = timeStr.trim().split(':');
+    if (parts.length >= 2) {
+      base.setHours(parseInt(parts[0],10), parseInt(parts[1],10), parts[2] ? parseInt(parts[2],10) : 0, 0);
+    }
+  } else if (typeof timeStr === 'number') {
+    // time as fraction of day
+    const totalSec = Math.round(timeStr * 86400);
+    base.setHours(Math.floor(totalSec/3600), Math.floor((totalSec%3600)/60), totalSec%60, 0);
+  }
+  return base;
+}
+
+// Production lines to include (exclude dispensing DR and audit/QC resources)
+const SKIP_PATTERNS = ['DR','AU','Q102'];
+
+function parseRows(rows) {
+  if (!rows.length) return;
+  const headers = Object.keys(rows[0]);
+
+  const COL = {
+    resource:  findCol(headers,'Resource'),
+    lineDesc:  findCol(headers,'Description'),
+    material:  findCol(headers,'Material Description','Mat Desc','Material Desc'),
+    matCode:   findCol(headers,'Material') && !findCol(headers,'Material Description') ? findCol(headers,'Material') : null,
+    procOrder: findCol(headers,'Process Order','ProcessOrder'),
+    batch:     findCol(headers,'Batch'),
+    qty:       findCol(headers,'Order','Qty'),
+    qtyRem:    findCol(headers,'Qty Remaining','Remaining'),
+    operNum:   findCol(headers,'Oper Numb','Oper','Operation'),
+    startDate: findCol(headers,'Scheduled Start','Start') && headers.find(h=>h&&h.toLowerCase().includes('start')&&!h.toLowerCase().includes('time')),
+    startTime: findCol(headers,'Start Time','Scheduled Start Time'),
+    endDate:   findCol(headers,'Scheduled Finish','Finish') && headers.find(h=>h&&h.toLowerCase().includes('finish')&&!h.toLowerCase().includes('time')&&!h.toLowerCase().includes('order')),
+    endTime:   findCol(headers,'Finish Time','Scheduled Finish Time'),
+    situation: findCol(headers,'Situation'),
+  };
+
+  // More robust column detection by scanning header names
+  const hdr = {};
+  headers.forEach(h => { if(h) hdr[h.trim().toLowerCase().replace(/\s+/g,'_')] = h; });
+
+  const getStartDate = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('start')&&!k.toLowerCase().includes('time'))] || null;
+  const getStartTime = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('start')&&k.toLowerCase().includes('time'))] || null;
+  const getEndDate   = r => r[Object.keys(r).find(k=>(k.toLowerCase().includes('finish')||k.toLowerCase().includes('end'))&&!k.toLowerCase().includes('time')&&!k.toLowerCase().includes('order'))] || null;
+  const getEndTime   = r => r[Object.keys(r).find(k=>(k.toLowerCase().includes('finish')||k.toLowerCase().includes('end'))&&k.toLowerCase().includes('time')&&!k.toLowerCase().includes('order'))] || null;
+  const getResource  = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('resource'))] || '';
+  const getLineDesc  = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('description'))] || '';
+  const getMatDesc   = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('material description')||k.toLowerCase().includes('mat desc'))] || r[Object.keys(r).find(k=>k.toLowerCase()==='material description')] || '';
+  const getProcOrder = r => r[Object.keys(r).find(k=>k.toLowerCase().includes('process order'))] || '';
+  const getBatch     = r => r[Object.keys(r).find(k=>k.toLowerCase()==='batch')] || '';
+  const getOperNum   = r => String(r[Object.keys(r).find(k=>k.toLowerCase().includes('oper')&&(k.toLowerCase().includes('num')||k.toLowerCase().includes('numb')))] || '').trim();
+  const getQty       = r => { const k=Object.keys(r).find(k=>k.toLowerCase().includes('order')&&k.toLowerCase().includes('qty')); return k ? parseFloat(r[k])||0 : 0; };
+  const getQtyRem    = r => { const k=Object.keys(r).find(k=>k.toLowerCase().includes('qty remaining')||k.toLowerCase().includes('remaining')); return k ? parseFloat(r[k])||0 : 0; };
+
+  // Group by resource → process order
+  const byLine = {};
+
+  rows.forEach(row => {
+    const resource = String(getResource(row)).trim();
+    if (!resource) return;
+    // Skip non-production resources
+    if (SKIP_PATTERNS.some(p => resource.includes(p))) return;
+
+    const operNum = getOperNum(row);
+    // Only care about 4005 (setup before), 4010 (run), 4020 (cleanup)
+    if (!['4005','4010','4020'].includes(operNum)) return;
+
+    const lineDesc  = String(getLineDesc(row)).trim();
+    const matDesc   = String(getMatDesc(row)).trim();
+    const procOrder = String(getProcOrder(row)).trim();
+    const batch     = String(getBatch(row)).trim();
+    const qty       = getQty(row);
+    const qtyRem    = getQtyRem(row);
+    const startDT   = combineDateTime(getStartDate(row), getStartTime(row));
+    const endDT     = combineDateTime(getEndDate(row), getEndTime(row));
+
+    if (!byLine[resource]) byLine[resource] = { desc: lineDesc, orders: {} };
+    if (!byLine[resource].orders[procOrder]) byLine[resource].orders[procOrder] = { procOrder, matDesc, batch, qty, qtyRem, phases: {} };
+    byLine[resource].orders[procOrder].phases[operNum] = { start: startDT, end: endDT };
+  });
+
+  // Build timeline items per line: run blocks + changeover blocks
+  allLines = {};
+  lineIndex = {};
+  let colorIdx = 0;
+
+  Object.entries(byLine).forEach(([resource, lineData]) => {
+    // Sort orders by their run start time
+    const orders = Object.values(lineData.orders)
+      .filter(o => o.phases['4010']) // must have a run phase
+      .sort((a,b) => (a.phases['4010'].start||0) - (b.phases['4010'].start||0));
+
+    if (!orders.length) return;
+
+    const items = [];
+    orders.forEach((order, idx) => {
+      const run     = order.phases['4010'];
+      const cleanup = order.phases['4020'];
+      const setup   = order.phases['4005'];
+
+      // Changeover BEFORE this batch = cleanup of previous + setup of this
+      // We represent it as a block between prev run end and this run start
+      if (idx > 0 && run.start) {
+        const prevOrder = orders[idx-1];
+        const coStart = prevOrder.phases['4010']?.end || prevOrder.phases['4020']?.start;
+        const coEnd   = setup?.end || run.start;
+        if (coStart && coEnd && coEnd > coStart) {
+          items.push({ id: uid(), type:'changeover', label:'Changeover', start: coStart, end: coEnd,
+            cleanupEnd: cleanup ? orders[idx-1].phases['4020']?.end : coStart,
+            setupStart: setup?.start });
+        }
+      }
+
+      // Run block
+      const runStart = run.start;
+      const runEnd   = run.end || cleanup?.start;
+      if (runStart && runEnd) {
+        items.push({
+          id: uid(), type:'run',
+          label: order.matDesc || order.procOrder,
+          procOrder: order.procOrder, batch: order.batch,
+          qty: order.qty, qtyRem: order.qtyRem,
+          start: runStart, end: runEnd,
+          cleanupStart: cleanup?.start, cleanupEnd: cleanup?.end,
+          setupStart: setup?.start, setupEnd: setup?.end,
+        });
+      }
+    });
+
+    lineIndex[resource] = colorIdx++;
+    allLines[resource] = { desc: lineData.desc, items };
+  });
+
+  if (!Object.keys(allLines).length) {
+    showAlert('No production line data found. Check that the file contains Oper Numb 4005/4010/4020 rows.', 'error');
+    return;
+  }
+
+  activeLine = Object.keys(allLines)[0];
+  renderPlanTab();
+  renderLivePills();
+  document.getElementById('planContent').style.display = '';
+}
+
+// ─── Plan tab ────────────────────────────────────────────────────────────────
+function renderPlanTab() {
+  const pillsEl = document.getElementById('linePills');
+  pillsEl.innerHTML = Object.entries(allLines).map(([code, line], i) =>
+    `<div class="line-pill${code===activeLine?' active':''}" style="${code===activeLine?'background:'+lineColor(lineIndex[code])+';border-color:transparent;color:#fff':''}"
+      onclick="selectLine('${code}')">${esc(line.desc||code)}</div>`
+  ).join('');
+
+  renderPreview();
+}
+
+function selectLine(code) {
+  activeLine = code;
+  renderPlanTab();
+}
+
+function renderPreview() {
+  const line = allLines[activeLine];
+  if (!line) return;
+  const color = lineColor(lineIndex[activeLine]);
+  const runs = line.items.filter(i=>i.type==='run');
+  document.getElementById('previewList').innerHTML = runs.map(r=>`
+    <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)">
+      <div style="width:10px;height:10px;border-radius:50%;background:${color};flex-shrink:0"></div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:13px">${esc(r.label)}</div>
+        <div style="font-size:11px;color:var(--text-muted)">
+          Order ${esc(r.procOrder)}${r.batch?' · Batch '+esc(r.batch):''}
+          · ${(r.qty||0).toLocaleString()} ${r.qtyRem!=null&&r.qtyRem!==r.qty?'('+r.qtyRem.toLocaleString()+' remaining)':''} EA
+        </div>
+        <div style="font-size:11px;color:var(--text-muted)">${fmtDT(r.start)} → ${fmtDT(r.end)} · ${fmtDur(r.end-r.start)}</div>
+      </div>
+    </div>`).join('');
+}
+
+// ─── Live tab ─────────────────────────────────────────────────────────────────
+function renderLivePills() {
+  const el = document.getElementById('livePills');
+  el.innerHTML = Object.entries(allLines).map(([code, line])=>
+    `<div class="line-pill${code===activeLine?' active':''}" style="${code===activeLine?'background:'+lineColor(lineIndex[code])+';border-color:transparent;color:#fff':''}"
+      onclick="selectLineLive('${code}')">${esc(line.desc||code)}</div>`
+  ).join('');
+}
+
+function selectLineLive(code) {
+  activeLine = code;
+  renderLivePills();
+  refreshLive();
+}
+
+function refreshLive() {
+  const line = activeLine ? allLines[activeLine] : null;
+  document.getElementById('liveEmpty').style.display   = line ? 'none' : '';
+  document.getElementById('liveContent').style.display = line ? ''     : 'none';
+  document.getElementById('refreshBtn').style.display = line ? '' : 'none';
+  if (!line) return;
+
+  const now = new Date();
+  const color = lineColor(lineIndex[activeLine]);
+  renderMetrics(line, now, color);
+  renderCurrentCard(line, now, color);
+  renderTimeline(line, now, color);
+  renderBatchList(line, now, color);
+  document.getElementById('lastRefresh').textContent = 'Updated ' + fmtTime(now);
+}
+
+function getStatus(item, now) {
+  if (now < item.start) return 'upcoming';
+  if (now >= item.end)  return 'done';
+  return 'running';
+}
+
+function pct(item, now) {
+  const st = getStatus(item, now);
+  if (st==='done') return 100;
+  if (st==='upcoming') return 0;
+  return Math.min(100, Math.round((now-item.start)/(item.end-item.start)*100));
+}
+
+function renderMetrics(line, now, color) {
+  const runs = line.items.filter(i=>i.type==='run');
+  if (!runs.length) return;
+  const totalStart = line.items[0].start;
+  const totalEnd   = line.items[line.items.length-1].end;
+  const span = totalEnd - totalStart || 1;
+  const elapsed = Math.max(0, Math.min(now-totalStart, span));
+  const overallPct = Math.round(elapsed/span*100);
+  const doneBatches = runs.filter(r=>getStatus(r,now)==='done').length;
+  const remMs = Math.max(0, totalEnd-now);
+  const remH = Math.floor(remMs/3600000), remM = Math.round((remMs%3600000)/60000);
+  const remStr = now>totalEnd ? 'Complete' : (remH ? `${remH}h ${remM}m` : `${remM}m`);
+
+  document.getElementById('metrics').innerHTML = `
+    <div class="metric">
+      <div class="metric-label">Overall progress</div>
+      <div class="metric-value">${overallPct}%</div>
+      <div class="prog-bg" style="margin-top:8px"><div class="prog-fill" style="width:${overallPct}%;background:${color}"></div></div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Batches complete</div>
+      <div class="metric-value">${doneBatches}<span style="font-size:16px;color:var(--text-muted)"> / ${runs.length}</span></div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Time remaining</div>
+      <div class="metric-value" style="font-size:${remH?'20':'26'}px">${remStr}</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Est. completion</div>
+      <div class="metric-value" style="font-size:14px;padding-top:6px">${fmtDT(totalEnd)}</div>
+    </div>`;
+}
+
+function renderCurrentCard(line, now, color) {
+  const el = document.getElementById('currentCard');
+  const running = line.items.find(i=>getStatus(i,now)==='running');
+  const next    = line.items.find(i=>getStatus(i,now)==='upcoming');
+  const allDone = now >= line.items[line.items.length-1].end;
+
+  if (!running) {
+    el.innerHTML = allDone
+      ? `<div class="current-eyebrow">Status</div><div class="current-name" style="color:var(--success)">✓ All batches complete</div>`
+      : `<div class="current-eyebrow">Status</div><div class="current-name" style="font-size:14px;font-weight:500;color:var(--text-muted)">Schedule starts ${fmtDT(line.items[0].start)}</div>`;
+    return;
+  }
+
+  const p = pct(running, now);
+  const remMin = Math.round((running.end-now)/60000);
+  const isCO = running.type==='changeover';
+
+  // For run: what phase within the run are we in? (run is purely the 4010 phase)
+  // Show units produced = qty * progress%
+  const unitsNow = !isCO && running.qty ? Math.round(p/100*running.qty) : null;
+
+  // Sub-phase: if running is a run item, check if we're actually in cleanup portion
+  // (cleanup is shown as part of the run item's end tail for display purposes)
+  let phaseBadge = isCO ? `<span class="badge badge-co">Changeover</span>` : `<span class="badge badge-run">Run phase</span>`;
+
+  el.innerHTML = `
+    <div class="current-header">
+      <div style="min-width:0">
+        <div class="current-eyebrow">${isCO ? 'Changeover in progress' : 'Currently running'} — ${esc(allLines[activeLine].desc)}</div>
+        <div class="current-name">${esc(isCO ? 'Changeover' : running.label)}</div>
+        ${!isCO ? `<div class="current-detail">Order ${esc(running.procOrder)}${running.batch?' · Batch '+esc(running.batch):''}
+          · ${(running.qty||0).toLocaleString()} EA total</div>` : ''}
+      </div>
+      <div class="current-right">
+        ${phaseBadge}
+        <div style="margin-top:6px"><div class="lbl">Done at</div><div class="val">${fmtTime(running.end)}</div></div>
+        <div style="margin-top:4px"><div class="lbl">${remMin} min left</div></div>
+      </div>
+    </div>
+    <div class="prog-labels" style="margin-bottom:4px">
+      <span>${p}% complete</span>
+      ${unitsNow!=null?`<span>${unitsNow.toLocaleString()} / ${(running.qty||0).toLocaleString()} units</span>`:''}
+    </div>
+    <div class="prog-bg"><div class="prog-fill" style="width:${p}%;background:${isCO?'#d97706':color}"></div></div>
+    ${next?`<div style="margin-top:12px;font-size:12px;color:var(--text-muted)">
+      Up next: <strong style="color:var(--text)">${esc(next.type==='changeover'?'Changeover':next.label)}</strong>
+      starting ${fmtTime(next.start)}
+    </div>`:''}`;
+}
+
+function lighten(hex, a=0.75) {
+  const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  return `rgb(${Math.round(r+(255-r)*a)},${Math.round(g+(255-g)*a)},${Math.round(b+(255-b)*a)})`;
+}
+
+function renderTimeline(line, now, color) {
+  const svgEl = document.getElementById('timelineSvg');
+  const W=900, PL=12, PR=12, TOP=28, BAR=34, H=TOP+BAR+24;
+  if (!line.items.length) return;
+
+  const totalStart = line.items[0].start;
+  const totalEnd   = line.items[line.items.length-1].end;
+  const span = totalEnd - totalStart || 1;
+  const toX = t => PL + (t-totalStart)/span*(W-PL-PR);
+
+  let html = `<defs><clipPath id="tlClip"><rect x="${PL}" y="0" width="${W-PL-PR}" height="${H}"/></clipPath></defs>`;
+
+  // Grid lines + time labels
+  const steps = 6;
+  for (let i=0; i<=steps; i++) {
+    const t = new Date(totalStart.getTime() + i/steps*span);
+    const x = PL + i/steps*(W-PL-PR);
+    html += `<text x="${x}" y="${TOP-6}" text-anchor="middle" font-size="10" fill="#9b9a96">${fmtTime(t)}</text>`;
+    html += `<line x1="${x}" y1="${TOP}" x2="${x}" y2="${TOP+BAR}" stroke="#e3e1db" stroke-width="0.5"/>`;
+  }
+
+  // Items
+  line.items.forEach(item => {
+    const x1 = toX(item.start), x2 = toX(item.end);
+    const w = Math.max(3, x2-x1);
+    const st = getStatus(item, now);
+    const p  = pct(item, now);
+    const isCO = item.type==='changeover';
+
+    if (isCO) {
+      // Changeover: split into cleanup (dark amber) + setup (light amber)
+      html += `<rect x="${x1}" y="${TOP}" width="${w}" height="${BAR}" rx="3" fill="#fef3c7"/>`;
+      if (item.cleanupEnd && item.setupStart) {
+        const cx2 = toX(item.cleanupEnd);
+        const cw = Math.max(1, cx2-x1);
+        html += `<rect x="${x1}" y="${TOP}" width="${cw}" height="${BAR}" rx="3" fill="#fde68a"/>`;
+        if (cw > 2) html += `<rect x="${cx2}" y="${TOP}" width="${Math.max(1,x2-cx2)}" height="${BAR}" fill="#fef3c7"/>`;
+      }
+      if (w > 45) html += `<text x="${Math.min(x1+w/2,W-PR-4)}" y="${TOP+BAR/2+4}" text-anchor="middle" font-size="11" fill="#92400e" clip-path="url(#tlClip)">Changeover</text>`;
+    } else {
+      // Run bar with progress fill
+      const fillColor = st==='upcoming' ? lighten(color,0.72) : color;
+      const opacity = st==='done'?'1':st==='upcoming'?'0.5':'1';
+      html += `<rect x="${x1}" y="${TOP}" width="${w}" height="${BAR}" rx="3" fill="${lighten(color,0.82)}"/>`;
+      if (st==='running') {
+        const fw = Math.max(0, w*p/100);
+        html += `<rect x="${x1}" y="${TOP}" width="${fw}" height="${BAR}" rx="3" fill="${color}"/>`;
+      } else if (st==='done') {
+        html += `<rect x="${x1}" y="${TOP}" width="${w}" height="${BAR}" rx="3" fill="${color}"/>`;
+      }
+      if (w > 40) {
+        const label = item.label.length > 22 ? item.label.slice(0,21)+'…' : item.label;
+        const textFill = (st==='done'||st==='running') ? '#fff' : '#4b5563';
+        html += `<text x="${Math.min(x1+w/2,W-PR-4)}" y="${TOP+BAR/2+4}" text-anchor="middle" font-size="11" fill="${textFill}" clip-path="url(#tlClip)">${esc(label)}</text>`;
+      }
+    }
+  });
+
+  // Now marker
+  if (now >= totalStart && now <= totalEnd) {
+    const nx = toX(now);
+    html += `<line x1="${nx}" y1="${TOP-14}" x2="${nx}" y2="${TOP+BAR+4}" stroke="#dc2626" stroke-width="2"/>`;
+    html += `<polygon points="${nx-5},${TOP-16} ${nx+5},${TOP-16} ${nx},${TOP-9}" fill="#dc2626"/>`;
+    html += `<text x="${nx}" y="${TOP-18}" text-anchor="middle" font-size="10" font-weight="700" fill="#dc2626">now</text>`;
+  }
+
+  svgEl.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svgEl.setAttribute('width','100%');
+  svgEl.setAttribute('height', String(H));
+  svgEl.setAttribute('role','img');
+  svgEl.setAttribute('aria-label','Production timeline with batch and changeover blocks');
+  svgEl.innerHTML = html;
+
+  // Phase legend
+  document.getElementById('phaseLegend').innerHTML = `
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:${color}"></div>Run phase (4010)</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#fde68a"></div>Cleanup (4020)</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#fef3c7"></div>Setup (4005)</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:${lighten(color,0.82)}"></div>Upcoming run</div>`;
+}
+
+function renderBatchList(line, now, color) {
+  const el = document.getElementById('batchList');
+  const runs = line.items.filter(i=>i.type==='run');
+  if (!runs.length) { el.innerHTML = ''; return; }
+
+  el.innerHTML = runs.map(item => {
+    const st = getStatus(item, now);
+    const p  = pct(item, now);
+    const unitsNow = item.qty ? Math.round(p/100*item.qty) : null;
+    const durationMs = item.end - item.start;
+    const badgeCls = st==='done'?'badge-done':st==='running'?'badge-run':'badge-upcoming';
+    const badgeTxt = st==='done'?'Done':st==='running'?'Running':'Upcoming';
+    const barColor = st==='upcoming' ? lighten(color, 0.6) : color;
+
+    // Expected units at this point in time
+    let expectedNote = '';
+    if (st==='running' && item.qty) {
+      const expectedUnits = Math.round(p/100*item.qty);
+      expectedNote = `<span style="color:var(--text-faint)"> · Should be at ${expectedUnits.toLocaleString()} units</span>`;
+    }
+
+    return `<div class="batch-item">
+      <div class="batch-dot" style="background:${barColor}"></div>
+      <div class="batch-info">
+        <div class="batch-name">${esc(item.label)}</div>
+        <div class="batch-meta">
+          Order ${esc(item.procOrder)}${item.batch?' · Batch '+esc(item.batch):''}
+          &nbsp;·&nbsp; ${fmtTime(item.start)} – ${fmtTime(item.end)}
+          &nbsp;·&nbsp; ${fmtDur(durationMs)}
+          &nbsp;·&nbsp; ${(item.qty||0).toLocaleString()} EA
+          ${expectedNote}
+        </div>
+        <div class="prog-bg" style="margin-top:6px">
+          <div class="prog-fill" style="width:${p}%;background:${barColor}"></div>
+        </div>
+        <div class="prog-labels">
+          <span>${p}%</span>
+          ${unitsNow!=null?`<span>${unitsNow.toLocaleString()} / ${(item.qty||0).toLocaleString()} units</span>`:''}
+        </div>
+      </div>
+      <div class="batch-right">
+        <span class="badge ${badgeCls}">${badgeTxt}</span>
+        ${item.qtyRem!=null&&item.qtyRem!==item.qty?`<div style="font-size:11px;color:var(--text-faint);margin-top:4px">${item.qtyRem.toLocaleString()} remaining</div>`:''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ─── Template download ────────────────────────────────────────────────────────
+function downloadTemplate() {
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Plant','Resource','Description','Material','Material Description','MRP Controller','Process Order','Batch','Prod Vers','Oper Numb','','    Operation Text','      Order     Qty','Qty Remaining','UOM','Latest Scheduled Start','Latest Scheduled Start Time (Hrs)','Latest Scheduled Finish','Latest Scheduled Finish Time (Hrs)','Forecast Arrival','Scheduled Order Finish','Process Time (Hrs)','Labour Time (Hrs)','# Days Late','Devn','Situation of Order','Process Order Text'],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT001','PRODUCT A 100MG x14 BLISTER','Y81','000012099001','E099001','0010','4005','setup','WC12 PACKAGING SETUP',5000,5000,'EA','6/13/2026','06:00:00','6/13/2026','08:00:00','','6/20/2026',2,10,0,'','Expected Orders',''],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT001','PRODUCT A 100MG x14 BLISTER','Y81','000012099001','E099001','0010','4010','run','WC12 OPERATION',5000,5000,'EA','6/13/2026','08:00:00','6/13/2026','14:00:00','','6/20/2026',6,30,0,'','Expected Orders',''],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT001','PRODUCT A 100MG x14 BLISTER','Y81','000012099001','E099001','0010','4020','setup','WC12 CLEANUP',5000,5000,'EA','6/13/2026','14:00:00','6/13/2026','15:00:00','','6/20/2026',1,5,0,'','Expected Orders',''],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT002','PRODUCT B 50MG x14 BLISTER','Y81','000012099002','','0010','4005','setup','WC12 PACKAGING SETUP',3000,3000,'EA','6/13/2026','15:00:00','6/13/2026','17:00:00','','6/21/2026',2,10,0,'','Expected Orders',''],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT002','PRODUCT B 50MG x14 BLISTER','Y81','000012099002','','0010','4010','run','WC12 OPERATION',3000,3000,'EA','6/13/2026','17:00:00','6/13/2026','22:00:00','','6/21/2026',5,25,0,'','Expected Orders',''],
+    ['0004','E1022212','LINE 12 PACKAGING','MAT002','PRODUCT B 50MG x14 BLISTER','Y81','000012099002','','0010','4020','setup','WC12 CLEANUP',3000,3000,'EA','6/13/2026','22:00:00','6/13/2026','23:00:00','','6/21/2026',1,5,0,'','Expected Orders',''],
+  ]);
+  ws['!cols'] = [6,10,18,8,28,6,14,8,8,8,6,22,10,10,4,14,22,14,22,14,16,12,10,8,4,14,20].map(w=>({wch:w}));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Schedule');
+  XLSX.writeFile(wb, 'production_schedule_template.xlsx');
+}
+
+// ─── Built-in demo ────────────────────────────────────────────────────────────
+function loadBuiltIn() {
+  // Build synthetic data matching the SAP format, anchored to today
+  const now = new Date();
+  now.setHours(6,0,0,0);
+  const t = (h) => new Date(now.getTime() + h*3600000);
+
+  function fakeRows(resource, lineDesc, orders) {
+    const rows = [];
+    let cursor = 0;
+    orders.forEach((o, i) => {
+      if (i > 0) {
+        // Cleanup of previous (4020) — 1.5h
+        const prevEnd = cursor;
+        rows.push({ Resource:resource, Description:lineDesc, 'Material Description':orders[i-1].mat, 'Process Order':orders[i-1].po, Batch:orders[i-1].batch||'', 'Order Qty':orders[i-1].qty, 'Qty Remaining':orders[i-1].qty, 'Oper Numb':'4020', 'Latest Scheduled Start':t(prevEnd-o.setupH-1.5), 'Latest Scheduled Start Time (Hrs)':t(prevEnd-o.setupH-1.5).toTimeString().slice(0,8), 'Latest Scheduled Finish':t(prevEnd-o.setupH), 'Latest Scheduled Finish Time (Hrs)':t(prevEnd-o.setupH).toTimeString().slice(0,8) });
+        // Setup of this batch (4005)
+        rows.push({ Resource:resource, Description:lineDesc, 'Material Description':o.mat, 'Process Order':o.po, Batch:o.batch||'', 'Order Qty':o.qty, 'Qty Remaining':o.qty, 'Oper Numb':'4005', 'Latest Scheduled Start':t(prevEnd-o.setupH), 'Latest Scheduled Start Time (Hrs)':t(prevEnd-o.setupH).toTimeString().slice(0,8), 'Latest Scheduled Finish':t(prevEnd), 'Latest Scheduled Finish Time (Hrs)':t(prevEnd).toTimeString().slice(0,8) });
+      }
+      // Run phase (4010)
+      rows.push({ Resource:resource, Description:lineDesc, 'Material Description':o.mat, 'Process Order':o.po, Batch:o.batch||'', 'Order Qty':o.qty, 'Qty Remaining':o.qty, 'Oper Numb':'4010', 'Latest Scheduled Start':t(cursor), 'Latest Scheduled Start Time (Hrs)':t(cursor).toTimeString().slice(0,8), 'Latest Scheduled Finish':t(cursor+o.runH), 'Latest Scheduled Finish Time (Hrs)':t(cursor+o.runH).toTimeString().slice(0,8) });
+      cursor += o.runH + o.setupH + 1.5; // run + next setup + cleanup
+    });
+    return rows;
+  }
+
+  const rows = [
+    ...fakeRows('E1022212','LINE 12 PACKAGING',[
+      { po:'000012099001', batch:'E099001', mat:'VERZENIO TAB 100MG x14 BLISTER AM', qty:51000, runH:-8.3, setupH:2 }, // already running
+      { po:'000012099002', batch:'',        mat:'VERZENIO TAB 150MG x14 BLISTER AM', qty:31233, runH:16, setupH:2 },
+      { po:'000012099003', batch:'',        mat:'VERZENIO TAB 50MG x14 BLISTER SA',  qty:2000,  runH:3.3, setupH:1.5 },
+    ].map((o,i,arr) => { let c=0; arr.slice(0,i).forEach(x=>c+=x.runH+(arr[i-1]?.setupH||0)+1.5); return {...o, runH:o.runH}; })),
+    ...fakeRows('E1022233','LINE 33 PACKAGING',[
+      { po:'000012099010', batch:'D922751E', mat:'FOUNDAYO TAB 9MG x30 BOTTLE AM', qty:25000, runH:-5, setupH:2.5 },
+      { po:'000012099011', batch:'',         mat:'JAYPIRCA 100MG x60 BOTTLE AM',   qty:1537,  runH:1.3, setupH:2.5 },
+      { po:'000012099012', batch:'',         mat:'OLUMIANT TAB 2MG x30 BOTTLE AM', qty:6368,  runH:3.5, setupH:2.5 },
+    ].map((o,i,arr) => { return o; })),
+  ];
+
+  parseRows(rows);
+  showAlert('Demo data loaded — showing two production lines anchored to today.');
+}
+</script>
+</body>
+</html>
