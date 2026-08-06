@@ -1,0 +1,1548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Production Schedule Tracker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js">
+// ─── Weekly plan ──────────────────────────────────────────────────────────────
+function getWeekWindow(){
+  const now=new Date();
+  const d=new Date(now);
+  const dow=d.getDay(), back=dow===0?6:dow-1;
+  d.setDate(d.getDate()-back); d.setHours(6,0,0,0);
+  if(now<d) d.setDate(d.getDate()-7);
+  const weekStart=new Date(d);
+  const weekEnd=new Date(d.getTime()+7*24*3600000);
+  return {weekStart, weekEnd};
+}
+
+function calcCredit(batch, weekStart, weekEnd){
+  const s=batch.start, e=batch.end;
+  if(!s||!e||e<=weekStart||s>=weekEnd) return {creditedUnits:0,pctCredit:0,creditType:'outside'};
+  const dur=e-s; if(dur<=0) return {creditedUnits:0,pctCredit:0,creditType:'outside'};
+  const overlapS=Math.max(s,weekStart), overlapE=Math.min(e,weekEnd);
+  const pctCredit=(overlapE-overlapS)/dur;
+  const rate=effectiveRate(batch.matCode);
+  const creditedUnits=rate ? Math.round(rate*(overlapE-overlapS)/3600000) : Math.round((batch.qty||0)*pctCredit);
+  let creditType='full';
+  if(s<weekStart&&e>weekEnd) creditType='both_partial';
+  else if(s<weekStart) creditType='start_partial';
+  else if(e>weekEnd)   creditType='end_partial';
+  return {creditedUnits, pctCredit, creditType};
+}
+
+function renderWeekly(){
+  const hasData=Object.keys(allLines).length>0;
+  document.getElementById('weeklyEmpty').style.display   = hasData?'none':'';
+  document.getElementById('weeklyContent').style.display = hasData?'':'none';
+  if(!hasData) return;
+
+  const {weekStart,weekEnd}=getWeekWindow();
+  const now=new Date();
+  const DAY=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const wsStr=DAY[weekStart.getDay()]+' '+weekStart.toLocaleDateString([],{month:'short',day:'numeric'})+' 6:00 AM';
+  const weStr=DAY[weekEnd.getDay()]+' '+weekEnd.toLocaleDateString([],{month:'short',day:'numeric'})+' 6:00 AM';
+
+  document.getElementById('weekHero').innerHTML=
+    '<div style="position:relative;z-index:1"><h2>Weekly Production Plan</h2><p>Mon 6 AM to Mon 6 AM &mdash; partial batches credited by rate &times; hours in window</p></div>'+
+    '<div class="week-window-badge" style="position:relative;z-index:1"><div class="ww-label">WINDOW</div><div class="ww-val">'+wsStr+'</div><div class="ww-val" style="font-size:11px;color:var(--ink-4);margin-top:1px">&rarr; '+weStr+'</div></div>';
+
+  let totalUnits=0, totalBatches=0, fullCount=0, partialCount=0;
+  const lineResults=Object.entries(allLines).map(([code,line])=>{
+    const runs=line.items.filter(i=>i.type==='run');
+    const color=lc(lineIdx[code]);
+    const batchData=runs.map(b=>Object.assign({batch:b},calcCredit(b,weekStart,weekEnd))).filter(d=>d.creditType!=='outside');
+    const lineUnits=batchData.reduce((s,d)=>s+d.creditedUnits,0);
+    const lineFull=batchData.filter(d=>d.creditType==='full').length;
+    const linePartial=batchData.filter(d=>d.creditType!=='full').length;
+    totalUnits+=lineUnits; totalBatches+=batchData.length; fullCount+=lineFull; partialCount+=linePartial;
+    return {code,line,color,batchData,lineUnits,lineFull,linePartial};
+  });
+
+  const remMs=Math.max(0,weekEnd-now);
+  const remH=Math.floor(remMs/3600000), remM=Math.round((remMs%3600000)/60000);
+  const remStr=now>weekEnd?'Ended':(remH>24?Math.floor(remH/24)+'d '+remH%24+'h':remH+'h '+remM+'m');
+
+  document.getElementById('weekKpis').innerHTML=
+    '<div class="kpi highlight"><div class="kpi-label">Total units target</div><div class="kpi-value" style="font-size:'+(totalUnits>999999?'20':'28')+'px">'+fmt(totalUnits)+'</div><div class="kpi-sub">across '+lineResults.filter(l=>l.batchData.length>0).length+' active lines</div></div>'+
+    '<div class="kpi"><div class="kpi-label">Batches in window</div><div class="kpi-value">'+totalBatches+'</div><div class="kpi-sub">'+fullCount+' full &middot; '+partialCount+' partial</div></div>'+
+    '<div class="kpi"><div class="kpi-label">Week remaining</div><div class="kpi-value" style="font-size:'+(now>weekEnd?'14':'22')+'px;padding-top:'+(now>weekEnd?'6':'0')+'px">'+remStr+'</div><div class="kpi-sub">'+(now>=weekStart&&now<=weekEnd?'Week in progress':now<weekStart?'Week ahead':'Week complete')+'</div></div>';
+
+  document.getElementById('weekLines').innerHTML=lineResults.map(function(lr){
+    if(!lr.batchData.length) return '<div class="line-week-card"><div class="lwc-header"><div class="lwc-name"><div style="width:10px;height:10px;border-radius:3px;background:'+lr.color+'"></div>'+esc(lr.line.desc||lr.code)+'</div><span style="font-size:12px;color:var(--ink-4)">No batches this week</span></div></div>';
+    var rows=lr.batchData.map(function(d){
+      var batch=d.batch, creditedUnits=d.creditedUnits, pctCredit=d.pctCredit, creditType=d.creditType;
+      var pctR=Math.round(pctCredit*100), isFull=creditType==='full';
+      var rate=effectiveRate(batch.matCode), isCustom=customRates[batch.matCode]!==undefined;
+      var typeLabel=isFull?'Full batch':creditType==='start_partial'?'Started before Mon 6AM':creditType==='end_partial'?'Ends after window':'Spans full window';
+      var wNote=creditType==='start_partial'?'Running at Mon 6AM &middot; ends '+fmtDTs(batch.end):creditType==='end_partial'?'Starts '+fmtDTs(batch.start)+' &middot; extends past window':creditType==='both_partial'?'Spans entire window':fmtDTs(batch.start)+' &rarr; '+fmtDTs(batch.end);
+      return '<tr><td><div style="font-weight:600;font-size:12.5px">'+esc(batch.label)+'</div><div style="font-size:11px;color:var(--ink-3);margin-top:2px">'+esc(batch.procOrder)+(batch.batch?' &middot; '+esc(batch.batch):'')+' &middot; '+wNote+'</div></td>'+
+        '<td class="r">'+fmt(batch.qty)+'</td>'+
+        '<td class="r">'+(rate?'<span class="rate-tag'+(isCustom?' custom':'')+'" style="display:inline">'+fmt(rate)+'</span>':'<span style="color:var(--ink-5)">SAP</span>')+'</td>'+
+        '<td class="r"><div class="credit-bar-wrap"><div class="credit-bar-bg"><div class="credit-bar-fill" style="width:'+pctR+'%;background:'+(isFull?'var(--green)':'#d97706')+'"></div></div><div class="credit-pct">'+pctR+'%</div></div></td>'+
+        '<td class="r" style="font-weight:700;font-family:var(--mono);color:'+(isFull?'var(--green)':'var(--amber)')+'">'+fmt(creditedUnits)+'</td>'+
+        '<td><span class="badge '+(isFull?'badge-done':'badge-partial')+'">'+typeLabel+'</span></td></tr>';
+    }).join('');
+    return '<div class="line-week-card">'+
+      '<div class="lwc-header"><div class="lwc-name"><div style="width:10px;height:10px;border-radius:3px;background:'+lr.color+'"></div>'+esc(lr.line.desc||lr.code)+'</div>'+
+      '<div class="lwc-stats"><div class="lwc-stat"><div class="n" style="color:'+lr.color+'">'+fmt(lr.lineUnits)+'</div><div class="l">Units target</div></div>'+
+      '<div class="lwc-stat"><div class="n">'+lr.batchData.length+'</div><div class="l">'+lr.lineFull+' full &middot; '+lr.linePartial+' partial</div></div></div></div>'+
+      '<div style="overflow-x:auto"><table class="week-tbl"><thead><tr><th>Batch / Material</th><th class="r">Qty (EA)</th><th class="r">Rate (EA/hr)</th><th class="r" style="min-width:120px">Credit</th><th class="r">Credited Units</th><th>Type</th></tr></thead>'+
+      '<tbody>'+rows+'</tbody>'+
+      '<tfoot><tr><td>Line total</td><td class="r">'+fmt(lr.batchData.reduce(function(s,d){return s+d.batch.qty;},0))+'</td><td></td><td></td><td class="r" style="color:var(--blue)">'+fmt(lr.lineUnits)+'</td><td></td></tr></tfoot></table></div>'+
+      '<div class="week-legend"><div class="week-legend-item"><div class="wleg-dot" style="background:var(--green)"></div>Full batch</div>'+
+      '<div class="week-legend-item"><div class="wleg-dot" style="background:#d97706"></div>Partial &mdash; rate &times; hours in window</div></div></div>';
+  }).join('');
+
+  document.getElementById('weekFooter').textContent='Generated '+fmtDT(now)+' \u00b7 Credit = effective rate \u00d7 hours of 4010 run phase within window';
+}
+
+</script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --ink:       #0d0f12;
+  --ink-2:     #2a2d33;
+  --ink-3:     #5a5f6a;
+  --ink-4:     #8a8f99;
+  --ink-5:     #b8bcc5;
+  --ink-6:     #dde0e6;
+  --ink-7:     #f0f2f5;
+  --ink-8:     #f8f9fb;
+  --surface:   #ffffff;
+  --blue:      #1847f5;
+  --blue-mid:  #3b6bff;
+  --blue-dim:  #dbe4ff;
+  --blue-glow: rgba(24,71,245,0.12);
+  --green:     #0a8a5c;
+  --green-dim: #d1fae5;
+  --amber:     #b45309;
+  --amber-dim: #fef3c7;
+  --red:       #c0392b;
+  --red-dim:   #fee2e2;
+  --teal:      #0891b2;
+  --purple:    #7c3aed;
+  --r4:  4px; --r8:  8px; --r12: 12px; --r16: 16px; --r99: 99px;
+  --shadow-xs: 0 1px 2px rgba(0,0,0,0.06);
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.04);
+  --shadow-md: 0 4px 12px rgba(0,0,0,0.08), 0 2px 4px rgba(0,0,0,0.04);
+  --font: 'Inter', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', monospace;
+}
+
+body { font-family: var(--font); background: var(--ink-8); color: var(--ink); font-size: 13.5px; line-height: 1.5; min-height: 100vh; }
+
+/* ── Header ─────────────────────────────────────────────────── */
+.hdr { background: var(--ink); height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; position: sticky; top: 0; z-index: 300; }
+.hdr-logo { display: flex; align-items: center; gap: 10px; }
+.hdr-mark { width: 28px; height: 28px; background: var(--blue); border-radius: 6px; display: grid; place-items: center; flex-shrink: 0; }
+.hdr-mark svg { width: 14px; height: 14px; fill: #fff; }
+.hdr-name { font-weight: 700; font-size: 14px; color: #fff; letter-spacing: -0.01em; }
+.hdr-sub  { font-size: 11px; color: var(--ink-4); margin-left: 2px; }
+.hdr-right { display: flex; align-items: center; gap: 8px; }
+
+.status-pill { display: flex; align-items: center; gap: 5px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: var(--r99); padding: 4px 10px; font-size: 11px; color: var(--ink-4); }
+.status-dot  { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-5); flex-shrink: 0; }
+.status-dot.live  { background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,0.25); animation: pulse 2s infinite; }
+.status-dot.error { background: var(--red); }
+@keyframes pulse { 0%,100%{opacity:1}50%{opacity:0.5} }
+
+/* ── Layout ──────────────────────────────────────────────────── */
+.body { max-width: 1180px; margin: 0 auto; padding: 24px 20px; }
+
+/* ── Tabs ────────────────────────────────────────────────────── */
+.tabs { display: flex; gap: 1px; background: var(--ink-6); padding: 3px; border-radius: 10px; width: fit-content; margin-bottom: 24px; }
+.tab  { padding: 6px 16px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer; border: none; background: transparent; color: var(--ink-4); transition: all 0.15s; letter-spacing: 0.01em; }
+.tab:hover { color: var(--ink-2); }
+.tab.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+/* ── Cards ───────────────────────────────────────────────────── */
+.card { background: var(--surface); border: 1px solid var(--ink-6); border-radius: var(--r16); padding: 20px; margin-bottom: 14px; box-shadow: var(--shadow-xs); }
+.card-hd { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-4); margin-bottom: 14px; }
+
+/* ── Buttons ─────────────────────────────────────────────────── */
+.btn { display: inline-flex; align-items: center; gap: 5px; padding: 0 13px; height: 32px; border-radius: var(--r8); font-size: 12.5px; font-weight: 600; cursor: pointer; border: 1px solid var(--ink-6); background: var(--surface); color: var(--ink-2); transition: all 0.13s; white-space: nowrap; }
+.btn:hover { background: var(--ink-8); border-color: var(--ink-5); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-blue { background: var(--blue); color: #fff; border-color: transparent; }
+.btn-blue:hover { background: #1540d6; }
+.btn-sm { height: 27px; padding: 0 9px; font-size: 11.5px; }
+.btn-row { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+
+/* ── Setup — Sheets ──────────────────────────────────────────── */
+.setup-box { border: 1px solid var(--blue-dim); border-radius: var(--r16); background: linear-gradient(135deg, #fafbff 0%, #f0f4ff 100%); padding: 22px; margin-bottom: 14px; }
+.setup-box h3 { font-size: 14px; font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+.setup-box p  { font-size: 12.5px; color: var(--ink-3); margin-bottom: 14px; line-height: 1.65; }
+.setup-box ol { font-size: 12.5px; color: var(--ink-3); padding-left: 18px; margin-bottom: 14px; line-height: 2.1; }
+.setup-box ol strong { color: var(--ink); }
+.url-row { display: flex; gap: 8px; }
+.url-row input { flex: 1; height: 34px; padding: 0 12px; border: 1.5px solid var(--ink-6); border-radius: var(--r8); font-size: 12.5px; background: #fff; color: var(--ink); outline: none; font-family: var(--font); transition: border-color 0.15s; }
+.url-row input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-glow); }
+
+.connected-bar { display: flex; align-items: center; justify-content: space-between; background: var(--green-dim); border: 1px solid #a7f3d0; border-radius: var(--r12); padding: 12px 16px; margin-bottom: 14px; flex-wrap: wrap; gap: 8px; }
+.connected-bar .c-name { font-weight: 700; font-size: 13px; color: var(--green); }
+.connected-bar .c-sub  { font-size: 11.5px; color: #059669; margin-top: 1px; }
+
+/* ── Import zone ─────────────────────────────────────────────── */
+.drop-zone { border: 2px dashed var(--ink-5); border-radius: var(--r16); padding: 30px 20px; text-align: center; cursor: pointer; transition: all 0.2s; background: var(--ink-8); }
+.drop-zone:hover, .drop-zone.drag-over { border-color: var(--blue); background: var(--blue-dim); }
+.drop-zone svg { width: 36px; height: 36px; margin: 0 auto 10px; color: var(--ink-4); display: block; }
+.drop-zone p { color: var(--ink-3); font-size: 12.5px; line-height: 1.7; }
+.drop-zone strong { color: var(--ink); }
+.drop-zone input { display: none; }
+
+/* ── Alert ───────────────────────────────────────────────────── */
+.alert { padding: 10px 14px; border-radius: var(--r8); font-size: 12.5px; margin-bottom: 14px; display: none; font-weight: 500; }
+.alert.show  { display: block; }
+.alert-ok    { background: var(--green-dim); color: var(--green); border: 1px solid #a7f3d0; }
+.alert-err   { background: var(--red-dim); color: var(--red); border: 1px solid #fca5a5; }
+.alert-info  { background: var(--blue-dim); color: #1e40af; border: 1px solid #93c5fd; }
+
+/* ── Divider ─────────────────────────────────────────────────── */
+.divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--ink-4); font-size: 11.5px; font-weight: 500; }
+.divider::before, .divider::after { content:''; flex:1; height:1px; background:var(--ink-6); }
+
+/* ── Rate config table ───────────────────────────────────────── */
+.rate-table { width: 100%; border-collapse: collapse; }
+.rate-table th { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-4); padding: 0 10px 8px; text-align: left; border-bottom: 1px solid var(--ink-6); }
+.rate-table th.r { text-align: right; }
+.rate-table td { padding: 8px 10px; border-bottom: 1px solid var(--ink-7); vertical-align: middle; }
+.rate-table tr:last-child td { border-bottom: none; }
+.rate-input { width: 90px; height: 28px; padding: 0 8px; border: 1.5px solid var(--ink-6); border-radius: var(--r4); font-size: 12px; font-family: var(--mono); color: var(--ink); background: var(--surface); text-align: right; outline: none; transition: border-color 0.15s; }
+.rate-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-glow); }
+.rate-input.modified { border-color: var(--amber); background: #fffbeb; }
+.sap-rate { font-family: var(--mono); font-size: 12px; color: var(--ink-4); text-align: right; }
+.mat-code { font-family: var(--mono); font-size: 11px; color: var(--ink-4); margin-top: 2px; }
+
+/* ── Line pills ──────────────────────────────────────────────── */
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { padding: 4px 12px; border-radius: var(--r99); font-size: 12px; font-weight: 600; cursor: pointer; border: 1.5px solid var(--ink-6); background: var(--surface); color: var(--ink-3); transition: all 0.13s; }
+.pill:hover { border-color: var(--blue-mid); color: var(--blue); }
+.pill.active { color: #fff; border-color: transparent; }
+
+/* ── KPI strip ───────────────────────────────────────────────── */
+.kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--ink-6); border-radius: var(--r12); padding: 14px 16px; box-shadow: var(--shadow-xs); }
+.kpi-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-4); margin-bottom: 5px; }
+.kpi-value { font-size: 28px; font-weight: 800; line-height: 1; letter-spacing: -0.02em; color: var(--ink); }
+.kpi-sub   { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; }
+.kpi.highlight { border-color: var(--blue); background: linear-gradient(135deg, #f8faff 0%, #f0f4ff 100%); }
+.kpi.highlight .kpi-value { color: var(--blue); }
+
+/* ── Hero running card ───────────────────────────────────────── */
+.hero-card { background: var(--ink); border-radius: var(--r16); padding: 22px 24px; margin-bottom: 14px; color: #fff; position: relative; overflow: hidden; }
+.hero-card::before { content:''; position:absolute; inset:0; background: radial-gradient(ellipse at top right, rgba(24,71,245,0.4) 0%, transparent 65%); pointer-events:none; }
+.hero-eyebrow { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-4); margin-bottom: 6px; }
+.hero-name  { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
+.hero-meta  { font-size: 12px; color: var(--ink-4); margin-top: 5px; }
+.hero-body  { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+.hero-right { text-align: right; flex-shrink: 0; }
+.hero-right .lbl { font-size: 10.5px; color: var(--ink-4); }
+.hero-right .val { font-size: 14px; font-weight: 700; color: #fff; }
+.hero-prog-wrap { margin-top: 18px; }
+.hero-prog-labels { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 5px; }
+.hero-prog-labels .left  { color: rgba(255,255,255,0.6); }
+.hero-prog-labels .right { color: rgba(255,255,255,0.6); }
+.hero-prog-bg   { background: rgba(255,255,255,0.1); border-radius: var(--r99); height: 8px; overflow: hidden; }
+.hero-prog-fill { height: 100%; border-radius: var(--r99); background: linear-gradient(90deg, #3b6bff, #60a5fa); transition: width 0.6s ease; }
+.hero-next { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 12px; color: var(--ink-4); display: flex; align-items: center; gap: 8px; }
+.hero-next strong { color: rgba(255,255,255,0.8); }
+
+/* ── Timeline SVG card ───────────────────────────────────────── */
+.tl-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  cursor: grab;
+  -webkit-overflow-scrolling: touch;
+}
+.tl-scroll:active { cursor: grabbing; }
+.tl-scroll::-webkit-scrollbar { height: 6px; }
+.tl-scroll::-webkit-scrollbar-track { background: var(--ink-7); border-radius: 3px; }
+.tl-scroll::-webkit-scrollbar-thumb { background: var(--ink-5); border-radius: 3px; }
+.tl-scroll::-webkit-scrollbar-thumb:hover { background: var(--ink-4); }
+
+/* ── Batch rows ──────────────────────────────────────────────── */
+.batch-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--ink-7); }
+.batch-row:last-child { border-bottom: none; }
+.batch-swatch { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; margin-top: 2px; }
+.batch-body { flex: 1; min-width: 0; }
+.batch-name { font-weight: 600; font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.batch-meta { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; display: flex; gap: 10px; flex-wrap: wrap; }
+.batch-meta span { display: flex; align-items: center; gap: 3px; }
+.batch-prog-wrap { margin-top: 6px; }
+.batch-prog-bg   { background: var(--ink-7); border-radius: var(--r99); height: 5px; overflow: hidden; }
+.batch-prog-fill { height: 100%; border-radius: var(--r99); transition: width 0.5s ease; }
+.batch-prog-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--ink-4); margin-top: 3px; font-family: var(--mono); }
+.batch-right { text-align: right; flex-shrink: 0; min-width: 88px; }
+
+/* ── Badges ──────────────────────────────────────────────────── */
+.badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: var(--r99); letter-spacing: 0.02em; }
+.badge-run      { background: var(--blue-dim); color: #1e40af; }
+.badge-co       { background: var(--amber-dim); color: var(--amber); }
+.badge-done     { background: var(--green-dim); color: var(--green); }
+.badge-upcoming { background: var(--ink-7); color: var(--ink-3); border: 1px solid var(--ink-6); }
+.badge-partial  { background: #fef9c3; color: #713f12; }
+
+/* ── Rate tag ────────────────────────────────────────────────── */
+.rate-tag { font-family: var(--mono); font-size: 10.5px; color: var(--ink-4); background: var(--ink-7); border-radius: var(--r4); padding: 1px 5px; }
+.rate-tag.custom { background: #fffbeb; color: var(--amber); border: 1px solid #fde68a; }
+
+/* ── Phase legend ────────────────────────────────────────────── */
+.phase-legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+.phase-legend-item { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink-3); }
+.phase-swatch { width: 11px; height: 11px; border-radius: 2px; flex-shrink: 0; }
+
+/* ── Week tab ────────────────────────────────────────────────── */
+.week-hero { background: var(--ink); border-radius: var(--r16); padding: 22px 24px; margin-bottom: 14px; color: #fff; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; position: relative; overflow: hidden; }
+.week-hero::before { content:''; position:absolute; inset:0; background: radial-gradient(ellipse at bottom left, rgba(24,71,245,0.35) 0%, transparent 60%); pointer-events:none; }
+.week-hero h2 { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+.week-hero p  { font-size: 12px; color: var(--ink-4); margin-top: 3px; }
+.week-window-badge { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); border-radius: var(--r12); padding: 10px 16px; text-align: right; }
+.week-window-badge .ww-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-4); }
+.week-window-badge .ww-val   { font-size: 13px; font-weight: 600; color: #fff; margin-top: 2px; }
+
+.line-week-card { background: var(--surface); border: 1px solid var(--ink-6); border-radius: var(--r16); margin-bottom: 14px; overflow: hidden; box-shadow: var(--shadow-xs); }
+.lwc-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--ink-7); flex-wrap: wrap; gap: 10px; }
+.lwc-name { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.lwc-stats { display: flex; gap: 24px; flex-wrap: wrap; }
+.lwc-stat .n { font-size: 22px; font-weight: 800; line-height: 1; letter-spacing: -0.02em; text-align: right; }
+.lwc-stat .l { font-size: 10.5px; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.05em; margin-top: 2px; text-align: right; }
+
+.week-tbl { width: 100%; border-collapse: collapse; }
+.week-tbl th { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-4); padding: 8px 16px; text-align: left; background: var(--ink-8); border-bottom: 1px solid var(--ink-6); }
+.week-tbl th.r { text-align: right; }
+.week-tbl td { padding: 10px 16px; border-bottom: 1px solid var(--ink-7); font-size: 12.5px; vertical-align: middle; }
+.week-tbl tr:last-child td { border-bottom: none; }
+.week-tbl tr:hover td { background: var(--ink-8); }
+.week-tbl td.r { text-align: right; font-family: var(--mono); }
+.week-tbl tfoot td { background: var(--ink-8); font-weight: 700; border-top: 1px solid var(--ink-6); border-bottom: none; }
+
+.credit-bar-wrap { display: flex; align-items: center; gap: 7px; justify-content: flex-end; }
+.credit-bar-bg   { width: 70px; background: var(--ink-7); border-radius: var(--r99); height: 5px; overflow: hidden; flex-shrink: 0; }
+.credit-bar-fill { height: 100%; border-radius: var(--r99); }
+.credit-pct { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); width: 34px; text-align: right; }
+
+.week-legend { display: flex; gap: 14px; flex-wrap: wrap; padding: 10px 16px; background: var(--ink-8); border-top: 1px solid var(--ink-7); font-size: 11px; color: var(--ink-3); }
+.week-legend-item { display: flex; align-items: center; gap: 5px; }
+.wleg-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* ── Spinner ─────────────────────────────────────────────────── */
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--ink-6); border-top-color: var(--blue); border-radius: 50%; animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Empty state ─────────────────────────────────────────────── */
+.empty { text-align: center; padding: 52px 20px; color: var(--ink-3); }
+.empty svg { width: 40px; height: 40px; margin: 0 auto 12px; opacity: 0.2; display: block; }
+.empty p { font-size: 13.5px; font-weight: 500; }
+.empty small { font-size: 12px; color: var(--ink-4); display: block; margin-top: 4px; }
+
+@media (max-width: 600px) {
+  .hdr { padding: 0 14px; }
+  .body { padding: 14px 12px; }
+  .kpi-strip { grid-template-columns: 1fr 1fr; }
+  .url-row { flex-direction: column; }
+  .hero-name { font-size: 17px; }
+  .week-tbl th, .week-tbl td { padding: 8px 10px; }
+}
+
+.tl-tooltip {
+  position: fixed;
+  background: var(--ink);
+  color: #fff;
+  border-radius: var(--r8);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-family: var(--font);
+  line-height: 1.6;
+  pointer-events: none;
+  z-index: 9999;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  max-width: 280px;
+  display: none;
+  border: 1px solid rgba(255,255,255,0.08);
+}
+.tl-tooltip .tt-name  { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+.tl-tooltip .tt-row   { color: rgba(255,255,255,0.65); display: flex; justify-content: space-between; gap: 12px; }
+.tl-tooltip .tt-row strong { color: rgba(255,255,255,0.9); }
+.tl-tooltip .tt-badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 99px; margin-top: 5px; }
+
+</style>
+</head>
+<body>
+
+<header class="hdr">
+  <div class="hdr-logo">
+    <div class="hdr-mark">
+      <svg viewBox="0 0 16 16"><path d="M1 2h6v5H1V2zm8 0h6v2H9V2zm0 4h6v1H9V6zM1 9h6v5H1V9zm8 1h3v4H9v-4zm5 0h2v4h-2v-4z"/></svg>
+    </div>
+    <div>
+      <div class="hdr-name">Production Tracker</div>
+    </div>
+  </div>
+  <div class="hdr-right">
+    <div class="status-pill">
+      <div class="status-dot" id="statusDot"></div>
+      <span id="statusText">Not connected</span>
+    </div>
+    <button class="btn btn-sm" id="refreshBtn" onclick="fetchAndRender()" style="display:none;background:rgba(255,255,255,0.08);border-color:rgba(255,255,255,0.12);color:#fff">↻ Sync</button>
+  </div>
+</header>
+
+<div class="body">
+<div class="tl-tooltip" id="tlTooltip"></div>
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('setup',this)">Setup</button>
+    <button class="tab" onclick="switchTab('live',this)">Live View</button>
+    <button class="tab" onclick="switchTab('weekly',this)">Weekly Plan</button>
+    <button class="tab" onclick="switchTab('rates',this)" style="display:none">Run Rates</button>
+  </div>
+
+  <div id="alertEl" class="alert"></div>
+
+  <!-- ═══════════════════════════ SETUP ═══════════════════════════ -->
+  <div id="tab-setup">
+    <div id="sheetsSetupBox" class="setup-box">
+      <h3>🔗 Connect Google Sheets</h3>
+      <p>Paste your SAP export into a Google Sheet, publish it as CSV, and everyone on your team sees the live schedule — no file uploads needed.</p>
+      <ol>
+        <li>Paste your SAP export into Google Sheets (keep headers exactly)</li>
+        <li>Click <strong>File → Share → Publish to web</strong></li>
+        <li>Select <strong>Sheet1</strong> · Format: <strong>Comma-separated values (.csv)</strong></li>
+        <li>Click <strong>Publish</strong> → copy the URL</li>
+        <li>Paste below and click Connect</li>
+      </ol>
+      <div class="url-row">
+        <input type="text" id="sheetsUrl" placeholder="https://docs.google.com/spreadsheets/d/…/pub?output=csv"/>
+        <button class="btn btn-blue" onclick="connectSheet()">Connect</button>
+      </div>
+    </div>
+
+    <div id="connectedBar" class="connected-bar" style="display:none">
+      <div>
+        <div class="c-name">✅ Google Sheet connected</div>
+        <div class="c-sub" id="connectedSub">Auto-refreshes every 5 min</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm" onclick="fetchAndRender()"><span id="fetchSpinner" style="display:none" class="spinner"></span>&nbsp;Sync now</button>
+        <button class="btn btn-sm" onclick="disconnectSheet()">Disconnect</button>
+      </div>
+    </div>
+
+    <div class="divider">or import a file manually</div>
+
+    <div class="drop-zone" id="dropZone" onclick="document.getElementById('xlFile').click()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M9 13h6m-3-3v6M3 17V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>
+      </svg>
+      <p><strong>Drop your SAP .xlsx export here</strong> or click to browse<br>Reads Oper Numb 4005 · 4010 · 4020 · Process Time · Qty</p>
+      <input type="file" id="xlFile" accept=".xlsx,.xls" onchange="importFile(this)">
+    </div>
+
+    <div id="setupPreview" style="display:none; margin-top:14px">
+      <div class="card">
+        <div class="card-hd">Lines loaded</div>
+        <div class="pills" id="setupPills" style="margin-bottom:14px"></div>
+        <div id="previewList"></div>
+      </div>
+      <div class="btn-row" style="margin-top:4px">
+        <button class="btn btn-blue" onclick="goTab('live')">View live →</button>
+        <button class="btn" onclick="goTab('weekly')">Weekly plan →</button>
+        <button class="btn" onclick="goTab('rates')">Configure run rates →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════ LIVE ═══════════════════════════ -->
+  <div id="tab-live" style="display:none">
+    <div class="empty" id="liveEmpty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <p>No data loaded</p><small>Connect a Google Sheet or import a file on the Setup tab</small>
+    </div>
+    <div id="liveContent" style="display:none">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+        <div class="pills" id="livePills"></div>
+      </div>
+      <div class="kpi-strip" id="kpis"></div>
+      <div id="heroCard"></div>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+          <div class="card-hd" style="margin-bottom:0">Schedule timeline</div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="font-size:11px;color:var(--ink-4)" id="zoomLabel">11h visible</span>
+            <button class="btn btn-sm" onclick="setZoom(-1)">−</button>
+            <button class="btn btn-sm" onclick="setZoom(0)">↺</button>
+            <button class="btn btn-sm" onclick="setZoom(1)">+</button>
+            <div style="display:flex;gap:2px;background:var(--ink-7);border-radius:6px;padding:2px">
+              <button class="btn btn-sm" id="zp-overview" onclick="applyZoomPreset('overview')" style="padding:0 8px;border-radius:4px">Overview</button>
+              <button class="btn btn-sm" id="zp-day"      onclick="applyZoomPreset('day')"      style="padding:0 8px;border-radius:4px">Day</button>
+              <button class="btn btn-sm" id="zp-shift"    onclick="applyZoomPreset('shift')"    style="padding:0 8px;border-radius:4px">Shift</button>
+            </div>
+          </div>
+        </div>
+        <div class="tl-scroll" id="tlScroll"><svg id="tlSvg"></svg></div>
+        <div class="phase-legend" id="phaseLegend"></div>
+      </div>
+      <div class="card">
+        <div class="card-hd">Batch detail</div>
+        <div id="batchRows"></div>
+      </div>
+
+      <!-- Status bar -->
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:8px;padding:14px 18px;background:var(--surface);border:1px solid var(--ink-6);border-radius:var(--r12);box-shadow:var(--shadow-xs)">
+        <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-4);margin-bottom:3px">View updated</div>
+            <div style="font-size:13px;font-weight:600;color:var(--ink);font-family:var(--mono)" id="lastRefresh">&#8212;</div>
+          </div>
+          <div style="width:1px;height:30px;background:var(--ink-6);flex-shrink:0"></div>
+          <div>
+            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-4);margin-bottom:3px">Schedule loaded</div>
+            <div style="font-size:13px;font-weight:600;color:var(--ink);font-family:var(--mono)" id="scheduleLoaded">&#8212;</div>
+          </div>
+        </div>
+        <button class="btn btn-primary" onclick="refreshLive()" style="height:38px;font-size:13px;gap:8px;padding:0 18px">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="flex-shrink:0"><path d="M13.65 2.35A8 8 0 1 0 15 8h-2a6 6 0 1 1-1.06-3.42L10 6h5V1l-1.35 1.35z"/></svg>
+          Refresh now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════ WEEKLY ═══════════════════════════ -->
+  <div id="tab-weekly" style="display:none">
+    <div class="empty" id="weeklyEmpty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+      <p>No data loaded</p><small>Connect a Google Sheet or import a file on the Setup tab</small>
+    </div>
+    <div id="weeklyContent" style="display:none">
+      <div class="week-hero" id="weekHero"></div>
+      <div class="kpi-strip" id="weekKpis"></div>
+      <div id="weekLines"></div>
+      <div style="font-size:11px;color:var(--ink-4);margin-top:6px;font-family:var(--mono)" id="weekFooter"></div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════ RATES ════════════════════════════ -->
+  <div id="tab-rates" style="display:none">
+    <div class="empty" id="ratesEmpty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+      <p>No data loaded</p><small>Import a file to configure per-product run rates</small>
+    </div>
+    <div id="ratesContent" style="display:none">
+      <div class="card" style="margin-bottom:14px;background:linear-gradient(135deg,#fffbeb,#fef3c7);border-color:#fde68a">
+        <div style="display:flex;gap:12px;align-items:flex-start">
+          <div style="font-size:20px;flex-shrink:0">⚡</div>
+          <div>
+            <div style="font-weight:700;font-size:13px;color:var(--amber);margin-bottom:4px">Configure run rates per product</div>
+            <div style="font-size:12.5px;color:#78350f;line-height:1.6">
+              SAP's <em>Process Time</em> includes planned non-run time, so it underestimates actual machine speed.
+              Override rates here — they're used to calculate expected units at any point in time, weekly targets, and progress bars.
+              Changes are saved automatically in your browser.
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+          <div class="card-hd" style="margin-bottom:0">Product run rates (EA / hr)</div>
+          <div class="btn-row">
+            <button class="btn btn-sm" onclick="resetAllRates()">Reset all to SAP</button>
+            <button class="btn btn-sm btn-blue" onclick="saveRates()">Save rates</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="rate-table" id="rateTable">
+            <thead><tr>
+              <th>Material</th>
+              <th>Line</th>
+              <th class="r">SAP rate (EA/hr)</th>
+              <th class="r">Your rate (EA/hr)</th>
+              <th></th>
+            </tr></thead>
+            <tbody id="rateBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── Palette ──────────────────────────────────────────────────────────────────
+const LINE_COLORS = ['#1847f5','#0d9488','#7c3aed','#ea580c','#0891b2','#db2777','#16a34a','#dc2626'];
+const LINE_GROUPS = {
+  'Vials':              ['E1022212','E1022233','E1022255','E1022270'],
+  'BOLT-L Pen Assembly':['E1127B0P','E1127B1P'],
+  'Reach Pack':         ['E122918P','E122919P','E1229R4P','E1229R5P'],
+  'Flex':               ['E1B127E1','E1B127F1','E1F57M1P'],
+  'Reach Assembly':     ['E1F57R1P','E1F57R4P','E1F57R5P'],
+  'Apollo Assembly':    ['E1N33A1P','E1N33A2P','E1N33A5P'],
+};
+const CO_COLOR    = '#d97706';
+function lc(i){ return LINE_COLORS[i % LINE_COLORS.length]; }
+function lighten(hex, a=0.8){
+  const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16);
+  return `rgb(${Math.round(r+(255-r)*a)},${Math.round(g+(255-g)*a)},${Math.round(b+(255-b)*a)})`;
+}
+
+// ─── State ────────────────────────────────────────────────────────────────────
+let allLines    = {};   // resource → { desc, items[] }
+let lineIdx     = {};   // resource → color index
+let tlItemMap   = {};   // id → item, for tooltip
+let scheduleLoadedAt = null; // when data was last imported/synced
+let tlZoom      = 80;   // px per hour
+let activeLine  = null;
+let sapRates    = {};   // matCode → { desc, rate, resource }
+let customRates = {};   // matCode → number (overrides)
+let autoTimer   = null;
+const SKIP      = ['DR','AU','Q102'];
+const AUTO_MS   = 5 * 60 * 1000;
+
+// ─── LocalStorage ─────────────────────────────────────────────────────────────
+const LS_URL   = 'pst_url';
+const LS_RATES = 'pst_rates';
+function saveUrl(u)   { try{ localStorage.setItem(LS_URL, u); }catch(e){} }
+function loadUrl()    { try{ return localStorage.getItem(LS_URL)||''; }catch(e){ return ''; } }
+function clearUrl()   { try{ localStorage.removeItem(LS_URL); }catch(e){} }
+function saveRateLS() { try{ localStorage.setItem(LS_RATES, JSON.stringify(customRates)); }catch(e){} }
+function loadRateLS() { try{ const v=localStorage.getItem(LS_RATES); if(v) customRates=JSON.parse(v); }catch(e){} }
+
+// Effective run rate for a material code
+function effectiveRate(matCode){
+  if(customRates[matCode] !== undefined) return customRates[matCode];
+  return sapRates[matCode]?.rate || 0;
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+(function init(){
+  loadRateLS();
+  const saved = loadUrl();
+  if(saved){ document.getElementById('sheetsUrl').value=saved; showConnectedBanner(saved); fetchAndRender(); }
+  const dz = document.getElementById('dropZone');
+  dz.addEventListener('dragover', e=>{ e.preventDefault(); dz.classList.add('drag-over'); });
+  dz.addEventListener('dragleave', ()=>dz.classList.remove('drag-over'));
+  dz.addEventListener('drop', e=>{ e.preventDefault(); dz.classList.remove('drag-over'); const f=e.dataTransfer.files[0]; if(f) readExcel(f); });
+
+  // ── Auto-refresh live view every 60 seconds ──────────────────────────────
+  setInterval(()=>{
+    const liveTab = document.getElementById('tab-live');
+    if(liveTab && liveTab.style.display !== 'none' && activeLine && allLines[activeLine]){
+      refreshLive();
+    }
+  }, 60000);
+})();
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+function fmtTime(d){ return d ? d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}) : '--'; }
+function fmtDT(d)  { return d ? d.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})+' '+fmtTime(d) : '--'; }
+function fmtDTs(d) { return d ? d.toLocaleDateString([],{month:'short',day:'numeric'})+' '+fmtTime(d) : '--'; }
+function fmtDur(ms){ const h=Math.floor(ms/3600000), m=Math.round((ms%3600000)/60000); return h ? `${h}h ${m}m` : `${m}m`; }
+function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function uid(){ return 'x'+Math.random().toString(36).slice(2); }
+function fmt(n){ return Math.round(n).toLocaleString(); }
+
+function showAlert(msg, type='ok'){
+  const el=document.getElementById('alertEl');
+  el.textContent=msg; el.className=`alert alert-${type} show`;
+  setTimeout(()=>el.classList.remove('show'), 5000);
+}
+function setStatus(state, text){
+  document.getElementById('statusDot').className = 'status-dot'+(state==='live'?' live':state==='error'?' error':'');
+  document.getElementById('statusText').textContent = text;
+}
+
+// ─── Tab switching ────────────────────────────────────────────────────────────
+function switchTab(name, btn){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  if(btn) btn.classList.add('active');
+  ['setup','live','weekly','rates'].forEach(t=>{
+    document.getElementById('tab-'+t).style.display = t===name ? '' : 'none';
+  });
+  document.getElementById('refreshBtn').style.display = (name==='live'||name==='weekly') ? '' : 'none';
+  if(name==='live')   refreshLive();
+  if(name==='weekly') renderWeekly();
+  if(name==='rates')  renderRatesTab();
+}
+function goTab(name){
+  const tabs = document.querySelectorAll('.tab');
+  const idx  = ['setup','live','weekly','rates'].indexOf(name);
+  tabs.forEach((t,i)=>t.classList.toggle('active',i===idx));
+  switchTab(name, null);
+}
+
+// ─── Google Sheets ────────────────────────────────────────────────────────────
+function connectSheet(){
+  const raw = document.getElementById('sheetsUrl').value.trim();
+  if(!raw){ showAlert('Paste the published CSV URL first.', 'err'); return; }
+  const url = normaliseUrl(raw);
+  if(!url){ showAlert('Doesn\'t look like a valid published Google Sheets CSV URL.', 'err'); return; }
+  document.getElementById('sheetsUrl').value = url;
+  saveUrl(url); showConnectedBanner(url); fetchAndRender();
+}
+function normaliseUrl(u){
+  if(u.includes('/pub')&&u.includes('output=csv')) return u;
+  const m=u.match(/\/spreadsheets\/d\/([^/]+)/);
+  if(m) return `https://docs.google.com/spreadsheets/d/${m[1]}/pub?output=csv`;
+  return null;
+}
+function showConnectedBanner(url){
+  document.getElementById('sheetsSetupBox').style.display = 'none';
+  document.getElementById('connectedBar').style.display = '';
+  const s = url.match(/\/d\/([^/]+)/)?.[1]?.slice(0,18)+'…' || url.slice(0,36)+'…';
+  document.getElementById('connectedSub').textContent = `Auto-refreshes every 5 min · ${s}`;
+  startAuto();
+}
+function disconnectSheet(){
+  clearUrl(); clearAuto();
+  document.getElementById('sheetsSetupBox').style.display = '';
+  document.getElementById('connectedBar').style.display = 'none';
+  document.getElementById('sheetsUrl').value = '';
+  setStatus('', 'Not connected');
+  allLines={}; activeLine=null;
+  document.getElementById('setupPreview').style.display = 'none';
+  document.getElementById('refreshBtn').style.display = 'none';
+  ['live','weekly','rates'].forEach(t=>{
+    const em=document.getElementById(t+'Empty'), co=document.getElementById(t+'Content');
+    if(em) em.style.display=''; if(co) co.style.display='none';
+  });
+  showAlert('Disconnected.', 'info');
+}
+function startAuto(){ clearAuto(); autoTimer=setInterval(fetchAndRender, AUTO_MS); }
+function clearAuto() { if(autoTimer){ clearInterval(autoTimer); autoTimer=null; } }
+
+async function fetchAndRender(){
+  const url=loadUrl(); if(!url) return;
+  const sp=document.getElementById('fetchSpinner'); if(sp) sp.style.display='inline-block';
+  setStatus('', 'Syncing…');
+  try{
+    const res=await fetch(url+(url.includes('?')?'&':'?')+'_t='+Date.now());
+    if(!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows=parseCSV(await res.text());
+    if(!rows.length) throw new Error('Empty response');
+    processRows(rows);
+    setStatus('live', 'Live · '+fmtTime(new Date()));
+    showAlert(`Synced — ${Object.keys(allLines).length} line(s) loaded.`);
+  }catch(err){
+    setStatus('error', 'Sync failed');
+    showAlert(`Could not sync: ${err.message}`, 'err');
+  }finally{
+    if(sp) sp.style.display='none';
+  }
+}
+
+// ─── CSV ──────────────────────────────────────────────────────────────────────
+function parseCSV(text){
+  const lines=text.split(/\r?\n/).filter(l=>l.trim());
+  if(lines.length<2) return [];
+  const hdrs=splitRow(lines[0]);
+  return lines.slice(1).map(line=>{ const v=splitRow(line); const r={}; hdrs.forEach((h,i)=>{ r[h.trim()]=(v[i]||'').trim(); }); return r; }).filter(r=>Object.values(r).some(v=>v));
+}
+function splitRow(line){
+  const res=[]; let cur=''; let q=false;
+  for(let i=0;i<line.length;i++){
+    if(line[i]==='"') q=!q;
+    else if(line[i]===','&&!q){ res.push(cur); cur=''; }
+    else cur+=line[i];
+  }
+  res.push(cur); return res;
+}
+
+// ─── Excel ────────────────────────────────────────────────────────────────────
+function importFile(input){ const f=input.files[0]; if(f) readExcel(f); input.value=''; }
+function readExcel(file){
+  const reader=new FileReader();
+  reader.onload=e=>{
+    try{
+      const wb=XLSX.read(e.target.result,{type:'array',cellDates:true});
+      const ws=wb.Sheets[wb.SheetNames[0]];
+      const rows=XLSX.utils.sheet_to_json(ws,{defval:''});
+      const norm=rows.map(r=>{ const o={}; Object.entries(r).forEach(([k,v])=>{ o[k.trim()]=v instanceof Date?v.toISOString():String(v); }); return o; });
+      console.log('Norm rows:', norm.length, 'First keys:', norm.length ? Object.keys(norm[0]).slice(0,8) : []);
+      processRows(norm);
+      setStatus('live','File · '+fmtTime(new Date()));
+      showAlert(`Loaded ${file.name}`);
+    }catch(err){
+      const msg = err && err.message ? err.message : String(err);
+      showAlert('Error: ' + msg, 'err');
+      console.error('readExcel error:', err);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+// ─── Core parser ──────────────────────────────────────────────────────────────
+function findKey(row, ...kws){
+  const keys=Object.keys(row);
+  for(const kw of kws){ const f=keys.find(k=>k.toLowerCase().includes(kw.toLowerCase())); if(f!==undefined) return f; }
+  return null;
+}
+
+function parseDT(dv,tv){
+  if(!dv) return null;
+  const ds=String(dv).trim(); let Y,M,D;
+  if(ds.includes('T')){ const p=ds.slice(0,10).split('-').map(Number); Y=p[0];M=p[1];D=p[2]; }
+  else if(/^\d{5,6}$/.test(ds)){ const d=new Date(Math.round((parseFloat(ds)-25569)*86400000)); Y=d.getUTCFullYear();M=d.getUTCMonth()+1;D=d.getUTCDate(); }
+  else { const d=new Date(ds); if(isNaN(d)) return null; Y=d.getFullYear();M=d.getMonth()+1;D=d.getDate(); }
+  if(!Y) return null;
+  const ts=String(tv||'').trim(); let h=0,m=0,s=0;
+  if(ts.includes(':')){ const p=ts.split(':'); h=+p[0]||0;m=+p[1]||0;s=p[2]?+p[2]:0; }
+  else if(/^0?\./.test(ts)){ const t=Math.round(parseFloat(ts)*86400); h=Math.floor(t/3600);m=Math.floor((t%3600)/60);s=t%60; }
+  const r=new Date(Y,M-1,D,h,m,s,0); return isNaN(r)?null:r;
+}
+
+function processRows(rows){
+  if(!rows.length) return;
+  const s=rows[0];
+  function norm(s){ return String(s||'').replace(/\s+/g,' ').trim().toLowerCase(); }
+  const allKeys = Object.keys(s);
+  function findCol(...kws){
+    for(const kw of kws){
+      const nkw=norm(kw);
+      const f=allKeys.find(k=>norm(k).includes(nkw));
+      if(f!==undefined) return f;
+    }
+    return null;
+  }
+  const K={
+    resource:    findCol('Resource'),
+    lineDesc:    findCol('Description'),
+    matCode:     allKeys.find(k=>norm(k)==='material'),
+    matDesc:     findCol('Material Description','Mat Desc'),
+    procOrder:   findCol('Process Order'),
+    batch:       allKeys.find(k=>norm(k)==='batch'),
+    operNum:     findCol('Oper Numb','Oper Num'),
+    qty:         findCol('Order Qty','OrderQty'),
+    qtyRem:      findCol('Qty Remaining','Remaining'),
+    processTime: findCol('Process Time','ProcessTime'),
+    startDate:null,startTime:null,endDate:null,endTime:null,
+  };
+  K.startDate=allKeys.find(k=>norm(k).includes('start')&&!norm(k).includes('time'));
+  K.startTime=allKeys.find(k=>norm(k).includes('start')&&norm(k).includes('time'));
+  K.endDate  =allKeys.find(k=>(norm(k).includes('finish')||norm(k).includes('end'))&&!norm(k).includes('time')&&!norm(k).includes('order'));
+  K.endTime  =allKeys.find(k=>norm(k).includes('finish')&&norm(k).includes('time'));
+  let phaseKey=allKeys.find(k=>k===''||k==='__EMPTY'||/^[A-Z]$/.test(k)||k==='None'||k==='null')||null;
+  if(!phaseKey){
+    phaseKey=allKeys.find(k=>{
+      const sample=rows.slice(0,10).map(r=>String(r[k]||'').trim().toLowerCase());
+      return sample.some(v=>v==='run'||v==='run*'||v==='setup');
+    })||null;
+  }
+  console.log('Cols:',JSON.stringify(K),'phaseKey:',phaseKey);
+
+  const byLine={};
+  const newSapRates={};
+
+  rows.forEach(row=>{
+    const resource=String(row[K.resource]||'').trim();
+    if(!resource||SKIP.some(p=>resource.includes(p))) return;
+    if(resource.startsWith('W')||resource.startsWith('D')) return;
+    const opRaw=String(row[K.operNum]||'').trim();
+    const opNum=opRaw.replace(/^0+/,'').padStart(4,'0');
+    const isSetup   = opNum==='4005'||opNum==='2005';
+    const isRun     = opNum==='4010'||opNum==='2010';
+    const isCleanup = opNum==='4020'||opNum==='2020';
+    if(!isSetup&&!isRun&&!isCleanup) return;
+    const opKey = isSetup?'SETUP':isRun?'RUN':'CLEANUP';
+
+    const lineDesc  =String(row[K.lineDesc]||'').trim();
+    const matCode   =String(row[K.matCode]||'').trim();
+    const matDesc   =String(row[K.matDesc ]||'').trim();
+    const procOrder =String(row[K.procOrder]||'').trim();
+    const batch     =String(row[K.batch   ]||'').trim();
+    const qty       =parseFloat(String(row[K.qty]||'').replace(/,/g,''))||0;
+    const qtyRem    =parseFloat(String(row[K.qtyRem]||'').replace(/,/g,''))||qty;
+    const procTime  =parseFloat(String(row[K.processTime]||'').replace(/,/g,''))||0;
+    const startDT   =parseDT(row[K.startDate], row[K.startTime]);
+    const endDT     =parseDT(row[K.endDate],   row[K.endTime]);
+    const phaseStr  =phaseKey ? String(row[phaseKey]||'').trim() : '';
+    const isActive  =phaseStr.includes('run*') || phaseStr.includes('*') || String(row[K.operNum]||'').includes('*');
+    const situation =String(row[findKey(row,'Situation')]||'').toLowerCase();
+    const inProgress=isActive || situation.includes('progress');
+
+    if(isRun && procTime>0 && qty>0 && matCode){
+      if(!newSapRates[matCode]){
+        newSapRates[matCode]={ desc:matDesc, rate:Math.round(qty/procTime*10)/10, resource };
+      }
+    }
+
+    if(!byLine[resource]) byLine[resource]={ desc:lineDesc, orders:{} };
+    if(!byLine[resource].orders[procOrder]) byLine[resource].orders[procOrder]={ procOrder, matCode, matDesc, batch, qty, qtyRem, phases:{}, inProgress };
+    byLine[resource].orders[procOrder].phases[opKey]={ start:startDT, end:endDT, procTime, opNum };
+    if(inProgress) byLine[resource].orders[procOrder].inProgress=true;
+  });
+
+  // Merge new SAP rates (don't overwrite custom)
+  sapRates = newSapRates;
+
+  // Build schedule items
+  allLines={}; lineIdx={}; let ci=0;
+  Object.entries(byLine).forEach(([resource,lineData])=>{
+    const _now = new Date();
+    const _cutoff = new Date(_now.getTime() - 24*3600000); // 24h ago
+    const orders=Object.values(lineData.orders)
+      .filter(o=>{
+        if(!o.phases['RUN']) return false;
+        const runEnd = o.phases['RUN'].end || o.phases['CLEANUP']?.end;
+        // Keep if: in-progress (run*), or run ends in the future, or ended within last 24h
+        if(o.inProgress) return true;
+        if(!runEnd) return true;
+        return runEnd >= _cutoff;
+      })
+      .sort((a,b)=>{
+        const aS=a.phases['SETUP']?.start||a.phases['RUN'].start||0;
+        const bS=b.phases['SETUP']?.start||b.phases['RUN'].start||0;
+        return aS-bS;
+      });
+    if(!orders.length) return;
+
+    const items=[];
+    let prevRunEnd=null;
+    orders.forEach((order,idx)=>{
+      const run    =order.phases['RUN'];
+      const cleanup=order.phases['CLEANUP'];
+      const setup  =order.phases['SETUP'];
+
+      let rs = run.start;
+      let re = run.end || cleanup?.start;
+      if(!rs || !re) return;
+
+      // SAP times are used as-is — no anchoring. SAP is the system of record.
+      // No anti-overlap adjustment — show SAP data as-is
+
+      // Changeover: cleanup of prev + setup of this, from SAP times
+      if(idx>0 && !order.inProgress){
+        const prev = orders[idx-1];
+        const coS  = prev.phases['CLEANUP']?.start || prev.phases['RUN']?.end;
+        const coE  = setup?.end || rs;
+        if(coS && coE && coE > coS){
+          items.push({ id:uid(), type:'co', label:'Changeover', start:coS, end:coE,
+            cleanupEnd: prev.phases['CLEANUP']?.end || coS,
+            setupStart: setup?.start });
+        }
+      }
+
+      const sapRate = run.procTime>0 ? Math.round(order.qty/run.procTime*10)/10 : 0;
+      items.push({ id:uid(), type:'run', label:order.matDesc||order.procOrder,
+        procOrder:order.procOrder, batch:order.batch, matCode:order.matCode,
+        qty:order.qty, qtyRem:order.qtyRem, sapRate,
+        start:rs, end:re, inProgress:order.inProgress });
+      prevRunEnd = re;
+    });
+
+    // Insert line-down gaps (>15 min between items)
+    const MIN_DOWN = 15*60*1000;
+    const finalItems = [];
+    for(let i=0;i<items.length;i++){
+      finalItems.push(items[i]);
+      if(i<items.length-1){
+        const gs=items[i].end, ge=items[i+1].start;
+        if(gs && ge && (ge-gs)>MIN_DOWN)
+          finalItems.push({id:uid(),type:'down',label:'Line down',start:gs,end:ge});
+      }
+    }
+
+    if(finalItems.length){ lineIdx[resource]=ci++; allLines[resource]={ desc:lineData.desc, items:finalItems }; }
+  });
+
+  if(!Object.keys(allLines).length){ showAlert('No production line data found — check Oper Numb 4005/4010/4020 rows.','err'); return; }
+  if(!activeLine||!allLines[activeLine]) activeLine=Object.keys(allLines)[0];
+  scheduleLoadedAt = new Date();
+
+  renderSetupPreview();
+  renderLivePills();
+  refreshLive();
+  if(document.getElementById('tab-rates').style.display!=='none') renderRatesTab();
+  if(document.getElementById('tab-weekly').style.display!=='none') renderWeekly();
+}
+
+// ─── Setup preview ────────────────────────────────────────────────────────────
+function renderSetupPreview(){
+  document.getElementById('setupPreview').style.display='';
+  renderPills('setupPills', code=>{ activeLine=code; renderSetupPreview(); });
+  const runs=allLines[activeLine].items.filter(i=>i.type==='run');
+  const color=lc(lineIdx[activeLine]);
+  document.getElementById('previewList').innerHTML=runs.slice(0,7).map(r=>`
+    <div style="display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-bottom:1px solid var(--ink-7)">
+      <div style="width:7px;height:7px;border-radius:2px;background:${color};flex-shrink:0;margin-top:4px"></div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:12.5px">${esc(r.label)}</div>
+        <div style="font-size:11.5px;color:var(--ink-3)">${esc(r.procOrder)}${r.batch?' · '+esc(r.batch):''} · ${fmt(r.qty)} EA · ${fmtDTs(r.start)} → ${fmtDTs(r.end)}</div>
+      </div>
+    </div>`).join('')+(runs.length>7?`<div style="padding:7px 0;font-size:11.5px;color:var(--ink-4)">+${runs.length-7} more batches</div>`:'');
+}
+
+// ─── Live view ────────────────────────────────────────────────────────────────
+
+// selectLiveLine defined in pill section below
+
+function refreshLive(){
+  const line=activeLine?allLines[activeLine]:null;
+  document.getElementById('liveEmpty').style.display   = line?'none':'';
+  document.getElementById('liveContent').style.display = line?'':'none';
+  document.getElementById('refreshBtn').style.display  = line&&document.getElementById('tab-live').style.display!=='none'?'':'none';
+  if(!line) return;
+  const now=new Date(), color=lc(lineIdx[activeLine]);
+  renderKPIs(line, now, color);
+  renderHeroCard(line, now, color);
+  renderTimeline(line, now, color);
+  renderBatchRows(line, now, color);
+  document.getElementById('lastRefresh').textContent = fmtDT(now);
+  const sla = document.getElementById('scheduleLoaded');
+  if(sla) sla.textContent = scheduleLoadedAt ? fmtDT(scheduleLoadedAt) : '—';
+}
+
+function getStatus(item,now){ if(now<item.start) return 'upcoming'; if(now>=item.end) return 'done'; return 'running'; }
+function getPct(item,now){ const st=getStatus(item,now); if(st==='done') return 100; if(st==='upcoming') return 0; return Math.min(100,Math.round((now-item.start)/(item.end-item.start)*100)); }
+
+// Expected units at 'now' based on effective run rate and time elapsed
+function expectedUnitsNow(item, now){
+  const rate = effectiveRate(item.matCode);
+  if(!rate || !item.start) return null;
+  const st = getStatus(item, now);
+  if(st==='upcoming') return 0;
+  if(st==='done') return item.qty;
+  const hoursElapsed = (now - item.start) / 3600000;
+  return Math.min(item.qty, Math.round(hoursElapsed * rate));
+}
+
+function renderKPIs(line, now, color){
+  const runs=line.items.filter(i=>i.type==='run');
+  if(!runs.length) return;
+  const ts=line.items[0].start, te=line.items[line.items.length-1].end;
+  const span=te-ts||1;
+  const op=Math.round(Math.max(0,Math.min(now-ts,span))/span*100);
+  const done=runs.filter(r=>getStatus(r,now)==='done').length;
+  const running=runs.find(r=>getStatus(r,now)==='running');
+  const remMs=Math.max(0,te-now);
+  const remH=Math.floor(remMs/3600000), remM=Math.round((remMs%3600000)/60000);
+  const remStr=now>te?'Done':(remH?`${remH}h ${remM}m`:`${remM}m`);
+
+  // Units today (midnight to now)
+  const midnight=new Date(now); midnight.setHours(0,0,0,0);
+  const todayUnits=runs.reduce((s,r)=>{
+    if(r.end<=midnight) return s;
+    const rate=effectiveRate(r.matCode); if(!rate) return s;
+    const ws=Math.max(r.start,midnight), we=Math.min(r.end,now);
+    if(we<=ws) return s;
+    return s+Math.round((we-ws)/3600000*rate);
+  },0);
+
+  // Current run rate tag
+  const rateStr = running ? (() => {
+    const rate=effectiveRate(running.matCode);
+    return rate ? `${fmt(rate)} EA/hr` : '--';
+  })() : '--';
+
+  document.getElementById('kpis').innerHTML='';
+}
+
+function renderHeroCard(line, now, color){
+  const el=document.getElementById('heroCard');
+  const running=line.items.find(i=>getStatus(i,now)==='running');
+  const next=line.items.find(i=>getStatus(i,now)==='upcoming');
+  const allDone=now>=line.items[line.items.length-1].end;
+
+  if(!running){
+    el.innerHTML=`<div class="hero-card"><div class="hero-eyebrow">Status — ${esc(allLines[activeLine].desc)}</div><div class="hero-name" style="color:${allDone?'#22c55e':'rgba(255,255,255,0.5)'}">${allDone?'✓ All batches complete':'Schedule not yet started'}</div></div>`;
+    return;
+  }
+
+  const p=getPct(running,now), isCO=running.type==='co';
+  const remMin=Math.round((running.end-now)/60000);
+  const rate=!isCO?effectiveRate(running.matCode):0;
+  const expUnits=!isCO?expectedUnitsNow(running,now):null;
+  const isCustomRate=!isCO&&customRates[running.matCode]!==undefined;
+
+  el.innerHTML=`
+    <div class="hero-card">
+      <div class="hero-body">
+        <div style="min-width:0;position:relative;z-index:1">
+          <div class="hero-eyebrow">${isCO?'CHANGEOVER IN PROGRESS':'CURRENTLY RUNNING'} · ${esc(allLines[activeLine].desc)}</div>
+          <div class="hero-name">${esc(isCO?'Changeover':running.label)}</div>
+          ${!isCO?`<div class="hero-meta">
+            Order ${esc(running.procOrder)}${running.batch?' · Batch '+esc(running.batch):''}
+            · ${fmt(running.qty)} EA total
+            &nbsp;<span class="rate-tag${isCustomRate?' custom':''}">${rate?fmt(rate)+' EA/hr':'no rate set'}</span>
+          </div>`:''}
+        </div>
+        <div class="hero-right" style="position:relative;z-index:1">
+          <div class="lbl">DONE AT</div>
+          <div class="val">${fmtTime(running.end)}</div>
+          <div style="margin-top:8px"><div class="lbl">TIME LEFT</div><div class="val">${remMin}m</div></div>
+          ${expUnits!=null?`<div style="margin-top:8px"><div class="lbl">UNITS NOW</div><div class="val">${fmt(expUnits)}</div></div>`:''}
+        </div>
+      </div>
+      <div class="hero-prog-wrap" style="position:relative;z-index:1">
+        <div class="hero-prog-labels">
+          <span class="left">${p}% of schedule elapsed</span>
+          ${expUnits!=null?`<span class="right">${fmt(expUnits)} / ${fmt(running.qty)} EA expected</span>`:''}
+        </div>
+        <div class="hero-prog-bg"><div class="hero-prog-fill" style="width:${p}%;${isCO?'background:linear-gradient(90deg,#d97706,#f59e0b)':''}"></div></div>
+      </div>
+      ${next?`<div class="hero-next">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="rgba(255,255,255,0.4)"><path d="M6 4l4 4-4 4"/></svg>
+        Up next: <strong>${esc(next.type==='co'?'Changeover':next.label)}</strong>
+        <span>at ${fmtTime(next.start)}</span>
+      </div>`:''}
+    </div>`;
+}
+
+function renderTimeline(line, now, color){
+  const svgEl = document.getElementById('tlSvg');
+  if(!line || !line.items.length) return;
+
+  tlItemMap = {};
+  line.items.forEach(item => { tlItemMap[item.id] = item; });
+
+  const _nowTL  = new Date();
+  const ts      = new Date(Math.min(line.items[0].start, _nowTL)); // extend left to now if needed
+  const te      = line.items[line.items.length-1].end;
+  const spanMs  = te - ts || 1;
+
+  const PL=14, PR=14, DATE_H=22, HOUR_H=22, BAR_H=64;
+  const HDR = DATE_H + HOUR_H;
+  const H   = HDR + BAR_H + 6;
+  const PX_PER_HOUR = tlZoom;
+  const computedW   = Math.max(1000, Math.round(spanMs/3600000*PX_PER_HOUR));
+  const W           = computedW + PL + PR;
+  const toX = t => PL + (t-ts)/spanMs * computedW;
+
+  const spanH = spanMs/3600000;
+  const tickIH = spanH<=24?2 : spanH<=72?4 : spanH<=168?6 : 12;
+
+  const ticks=[];
+  const t0=new Date(ts); t0.setMinutes(0,0,0);
+  if(t0<ts) t0.setHours(t0.getHours()+1);
+  for(let t=new Date(t0); t<=te; t=new Date(t.getTime()+tickIH*3600000)) ticks.push(new Date(t));
+
+  const days=[];
+  const d0=new Date(ts); d0.setHours(0,0,0,0);
+  for(let d=new Date(d0); d<=te; d=new Date(d.getTime()+86400000)) days.push(new Date(d));
+
+  let html = `<defs><clipPath id="tlClip"><rect x="${PL}" y="${HDR}" width="${computedW}" height="${BAR_H}"/></clipPath></defs>`;
+
+  // Alternating day shading
+  days.forEach((day,i)=>{
+    const x1=Math.max(PL,toX(day));
+    const x2=i+1<days.length?toX(days[i+1]):W-PR;
+    if(i%2===0) html+=`<rect x="${x1}" y="${HDR}" width="${Math.max(0,x2-x1)}" height="${BAR_H}" fill="rgba(0,0,0,0.022)"/>`;
+  });
+
+  // Tick grid lines
+  ticks.forEach(t=>{
+    const x=toX(t); if(x<PL||x>W-PR) return;
+    const isMid=t.getHours()===0&&t.getMinutes()===0;
+    html+=`<line x1="${x}" y1="${HDR}" x2="${x}" y2="${HDR+BAR_H}" stroke="${isMid?'#b0b5be':'#e3e6ea'}" stroke-width="${isMid?1.5:0.5}"/>`;
+  });
+
+  // Bars
+  line.items.forEach(item=>{
+    const x1=toX(item.start), x2=toX(item.end), w=Math.max(4,x2-x1);
+    const st=getStatus(item,now), p=getPct(item,now);
+    const isCO=item.type==='co', isDown=item.type==='down';
+    const rx=5;
+
+    if(isDown){
+      const sid='s'+item.id.slice(1,8);
+      html+=`<defs><pattern id="${sid}" patternUnits="userSpaceOnUse" width="10" height="10" patternTransform="rotate(45)"><rect width="10" height="10" fill="#f8f0ef"/><line x1="0" y1="0" x2="0" y2="10" stroke="#e8d0ce" stroke-width="4"/></pattern></defs>`;
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="transparent" class="tl-bar" data-id="${item.id}" style="cursor:pointer"/>`;
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="url(#${sid})" stroke="#d9b8b6" stroke-width="1" style="pointer-events:none"/>`;
+      if(w>60) html+=`<text x="${Math.min(x1+w/2,W-PR-4)}" y="${HDR+BAR_H/2+4}" text-anchor="middle" font-size="10" font-weight="600" font-family="Inter,sans-serif" fill="#9b4a47" clip-path="url(#tlClip)" style="pointer-events:none">Line down \u00b7 ${fmtDur(item.end-item.start)}</text>`;
+
+    } else if(isCO){
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="transparent" class="tl-bar" data-id="${item.id}" style="cursor:pointer"/>`;
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="#fef3c7" style="pointer-events:none"/>`;
+      if(item.cleanupEnd){ const cx2=toX(item.cleanupEnd),cw=Math.max(1,cx2-x1); html+=`<rect x="${x1}" y="${HDR}" width="${cw}" height="${BAR_H}" rx="${rx}" fill="#fde68a" style="pointer-events:none"/>`; }
+      if(w>28) html+=`<text x="${Math.min(x1+w/2,W-PR-4)}" y="${HDR+BAR_H/2+4}" text-anchor="middle" font-size="10" font-weight="600" font-family="Inter,sans-serif" fill="#92400e" clip-path="url(#tlClip)" style="pointer-events:none">CO</text>`;
+
+    } else {
+      // Released = green palette, Unreleased = gray palette
+      const released = !!item.batch;
+      const barColor  = released ? '#16a34a' : '#6b7280';
+      const barLight  = released ? '#bbf7d0' : '#e5e7eb';
+
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="transparent" stroke="none" class="tl-bar" data-id="${item.id}" style="cursor:pointer"/>`;
+      // Background (upcoming)
+      html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="${barLight}" style="pointer-events:none"/>`;
+      if(st==='running'){
+        const fw=Math.max(0,w*p/100);
+        // Dim background for unrun portion
+        html+=`<rect x="${x1}" y="${HDR}" width="${fw}" height="${BAR_H}" rx="${rx}" fill="${barColor}" style="pointer-events:none"/>`;
+      } else if(st==='done'){
+        html+=`<rect x="${x1}" y="${HDR}" width="${w}" height="${BAR_H}" rx="${rx}" fill="${barColor}" style="pointer-events:none"/>`;
+      }
+      if(item.inProgress){ html+=`<circle cx="${x1+9}" cy="${HDR+7}" r="5" fill="rgba(255,255,255,0.9)" style="pointer-events:none"/><text x="${x1+9}" y="${HDR+10}" text-anchor="middle" font-size="7.5" fill="${color}" style="pointer-events:none">&#9733;</text>`; }
+      if(w>32){
+        const maxC=Math.max(4,Math.floor(w/7));
+        const lbl=item.label.length>maxC?item.label.slice(0,maxC-1)+'\u2026':item.label;
+        const tf=(st==='done'||st==='running')?'rgba(255,255,255,0.95)':'#374151';
+
+
+        if(w>120&&item.procOrder){
+          const os=item.procOrder.replace(/^0+/,'').slice(-6);
+          // Label line
+          html+=`<text x="${Math.min(x1+w/2,W-PR-4)}" y="${HDR+BAR_H/2-2}" text-anchor="middle" font-size="11" font-weight="600" font-family="Inter,sans-serif" fill="${tf}" clip-path="url(#tlClip)" style="pointer-events:none">${esc(lbl)}</text>`;
+          // Order + released indicator on bottom line
+          html+=`<text x="${Math.min(x1+w/2,W-PR-4)}" y="${HDR+BAR_H/2+11}" text-anchor="middle" font-size="9.5" font-family="Inter,sans-serif" fill="${tf}" opacity="0.75" clip-path="url(#tlClip)" style="pointer-events:none">${esc(os)}</text>`;
+          // Released dot — top-right corner of bar
+        } else if(w>32) {
+          html+=`<text x="${Math.min(x1+w/2,W-PR-4)}" y="${HDR+BAR_H/2+4}" text-anchor="middle" font-size="11" font-weight="600" font-family="Inter,sans-serif" fill="${tf}" clip-path="url(#tlClip)" style="pointer-events:none">${esc(lbl)}</text>`;
+        }
+      }
+    }
+  });
+
+  // NOW line
+  if(_nowTL>=ts&&_nowTL<=te){
+    const nx=toX(_nowTL);
+    html+=`<line x1="${nx}" y1="0" x2="${nx}" y2="${H}" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="3,2" opacity="0.5" style="pointer-events:none"/>`;
+    html+=`<line x1="${nx}" y1="${HDR}" x2="${nx}" y2="${HDR+BAR_H}" stroke="#ef4444" stroke-width="2.5" style="pointer-events:none"/>`;
+  }
+
+  // Header rows on top
+  html+=`<rect x="0" y="0" width="${W}" height="${DATE_H}" fill="rgba(245,244,241,0.97)"/>`;
+  days.forEach((day,i)=>{
+    const x1=Math.max(PL,toX(day));
+    const x2=i+1<days.length?toX(days[i+1]):W-PR;
+    const spW=x2-x1; if(spW<8) return;
+    const lbl=spW<65?day.toLocaleDateString([],{month:'numeric',day:'numeric'}):day.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+    if(x1>PL) html+=`<line x1="${x1}" y1="0" x2="${x1}" y2="${DATE_H}" stroke="#dde0e6" stroke-width="1"/>`;
+    html+=`<text x="${x1+5}" y="${DATE_H-5}" font-size="11" font-weight="600" font-family="Inter,sans-serif" fill="#2a2d33">${lbl}</text>`;
+  });
+  html+=`<line x1="0" y1="${DATE_H}" x2="${W}" y2="${DATE_H}" stroke="#dde0e6" stroke-width="0.5"/>`;
+
+  html+=`<rect x="0" y="${DATE_H}" width="${W}" height="${HOUR_H}" fill="rgba(248,249,251,0.97)"/>`;
+  ticks.forEach(t=>{
+    const x=toX(t); if(x<PL||x>W-PR) return;
+    const isMid=t.getHours()===0&&t.getMinutes()===0;
+    html+=`<line x1="${x}" y1="${DATE_H+HOUR_H-5}" x2="${x}" y2="${DATE_H+HOUR_H}" stroke="${isMid?'#5a5f6a':'#b8bcc5'}" stroke-width="${isMid?1.5:1}"/>`;
+    html+=`<text x="${x}" y="${DATE_H+HOUR_H-7}" text-anchor="middle" font-size="${isMid?10.5:10}" font-weight="${isMid?700:400}" font-family="Inter,sans-serif" fill="${isMid?'#2a2d33':'#6b6a66'}">${fmtTime(t)}</text>`;
+  });
+  if(_nowTL>=ts&&_nowTL<=te){
+    const nx=toX(_nowTL);
+    html+=`<polygon points="${nx-5},${DATE_H+2} ${nx+5},${DATE_H+2} ${nx},${DATE_H+HOUR_H-2}" fill="#ef4444" style="pointer-events:none"/>`;
+  }
+  html+=`<line x1="0" y1="${HDR}" x2="${W}" y2="${HDR}" stroke="#dde0e6" stroke-width="1"/>`;
+
+  svgEl.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svgEl.setAttribute('width',String(W));
+  svgEl.setAttribute('height',String(H));
+  svgEl.removeAttribute('style');
+  svgEl.innerHTML = html;
+
+  document.getElementById('phaseLegend').innerHTML=`
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:${color}"></div>Run \u2014 done/running</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:${lighten(color,0.75)}"></div>Run \u2014 upcoming</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#fde68a"></div>Cleanup</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#fef3c7"></div>Setup</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#f8f0ef;border:1px solid #d9b8b6;background-image:repeating-linear-gradient(45deg,#e8d0ce 0,#e8d0ce 2px,transparent 0,transparent 50%);background-size:8px 8px"></div>Line down</div>
+    <div class="phase-legend-item"><div style="width:2px;height:11px;background:#ef4444;border-radius:1px;display:inline-block"></div>Now</div>
+    <div class="phase-legend-item"><span style="font-size:10px">&#9733; = in progress</span></div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#16a34a"></div>Released (batch #)</div>
+    <div class="phase-legend-item"><div class="phase-swatch" style="background:#6b7280"></div>Unreleased</div>`;
+
+  const wrap=svgEl.closest('.tl-scroll');
+  if(wrap&&_nowTL>=ts&&_nowTL<=te){
+    const nx=toX(_nowTL);
+    const cw=wrap.clientWidth||900;
+    wrap.scrollLeft=Math.max(0,nx-cw/2);
+  }
+}
+
+function renderBatchRows(line, now, color){
+  const el=document.getElementById('batchRows');
+  const runs=line.items.filter(i=>i.type==='run');
+  if(!runs.length){ el.innerHTML=''; return; }
+  el.innerHTML=runs.map(item=>{
+    const st=getStatus(item,now), p=getPct(item,now);
+    const rate=effectiveRate(item.matCode);
+    const expNow=expectedUnitsNow(item,now);
+    const isCustom=customRates[item.matCode]!==undefined;
+    const barColor=st==='upcoming'?lighten(color,0.75):color;
+    const badgeCls=st==='done'?'badge-done':st==='running'?'badge-run':'badge-upcoming';
+    const badgeTxt=st==='done'?'Done':st==='running'?'Running':'Upcoming';
+
+    // Expected at now vs total
+    const expStr = expNow!=null
+      ? `${fmt(expNow)} / ${fmt(item.qty)} EA`
+      : `${fmt(item.qty)} EA`;
+
+    // Hours remaining in run
+    const durH=((item.end-item.start)/3600000).toFixed(1);
+
+    return `<div class="batch-row">
+      <div class="batch-swatch" style="background:${barColor}"></div>
+      <div class="batch-body">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <div class="batch-name">${esc(item.label)}</div>
+          ${item.inProgress?'<span style="font-size:10px;color:var(--blue);font-weight:700;background:var(--blue-dim);padding:1px 6px;border-radius:99px">IN PROGRESS</span>':''}
+          ${item.batch?'<span style="font-size:10px;color:#065f46;font-weight:700;background:#d1fae5;padding:1px 6px;border-radius:99px">✓ RELEASED</span>':'<span style="font-size:10px;color:var(--ink-4);font-weight:600;background:var(--ink-7);padding:1px 6px;border-radius:99px;border:1px solid var(--ink-6)">UNRELEASED</span>'}
+        </div>
+        <div class="batch-meta">
+          <span>📋 ${esc(item.procOrder)}${item.batch?' · <strong style="color:var(--ink-2)">Batch '+esc(item.batch)+'</strong>':''}</span>
+          <span>🕐 ${fmtTime(item.start)} – ${fmtTime(item.end)} (${durH}h)</span>
+          <span>📦 ${expStr}</span>
+          ${rate?`<span class="rate-tag${isCustom?' custom':''}">${fmt(rate)} EA/hr${isCustom?' ✎':''}</span>`:''}
+        </div>
+        <div class="batch-prog-wrap">
+          <div class="batch-prog-bg"><div class="batch-prog-fill" style="width:${p}%;background:${barColor}"></div></div>
+          <div class="batch-prog-labels">
+            <span>${p}%</span>
+            ${expNow!=null?`<span>${fmt(expNow)} expected now · ${fmt(item.qty-expNow)} remaining</span>`:''}
+          </div>
+        </div>
+      </div>
+      <div class="batch-right">
+        <span class="badge ${badgeCls}">${badgeTxt}</span>
+        ${item.qtyRem!=null&&item.qtyRem<item.qty?`<div style="font-size:11px;color:var(--ink-4);margin-top:5px;font-family:var(--mono)">${fmt(item.qtyRem)} rem.</div>`:''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ─── Run Rates tab ────────────────────────────────────────────────────────────
+function renderRatesTab(){
+  const hasData=Object.keys(sapRates).length>0;
+  document.getElementById('ratesEmpty').style.display   = hasData?'none':'';
+  document.getElementById('ratesContent').style.display = hasData?'':'none';
+  if(!hasData) return;
+
+  // Group by resource/line
+  const byLine={};
+  Object.entries(sapRates).forEach(([mat,v])=>{
+    if(!byLine[v.resource]) byLine[v.resource]=[];
+    byLine[v.resource].push({mat, ...v});
+  });
+
+  const rows=Object.entries(byLine).map(([resource,mats])=>{
+    const lineDesc=allLines[resource]?.desc||resource;
+    const color=lc(lineIdx[resource]||0);
+    return mats.sort((a,b)=>a.desc.localeCompare(b.desc)).map(m=>{
+      const custom=customRates[m.mat];
+      const isModified=custom!==undefined;
+      const displayRate=isModified?custom:m.rate;
+      return `<tr>
+        <td>
+          <div style="font-weight:600;font-size:12.5px">${esc(m.desc)}</div>
+          <div class="mat-code">${esc(m.mat)}</div>
+        </td>
+        <td><span style="font-size:11.5px;font-weight:600;color:${color};background:${lighten(color,0.9)};padding:2px 8px;border-radius:99px">${esc(lineDesc)}</span></td>
+        <td><div class="sap-rate">${fmt(m.rate)}</div></td>
+        <td style="text-align:right">
+          <input class="rate-input${isModified?' modified':''}" type="number" min="1" step="1"
+            value="${displayRate}" data-mat="${esc(m.mat)}" data-sap="${m.rate}"
+            oninput="onRateInput(this)">
+        </td>
+        <td>
+          ${isModified?`<button class="btn btn-sm" onclick="resetRate('${esc(m.mat)}')" title="Reset to SAP rate" style="color:var(--amber)">↺ Reset</button>`:'<span style="font-size:11px;color:var(--ink-5)">SAP default</span>'}
+        </td>
+      </tr>`;
+    }).join('');
+  }).join('');
+
+  document.getElementById('rateBody').innerHTML=rows;
+}
+
+function onRateInput(input){
+  const mat=input.dataset.mat, sap=parseFloat(input.dataset.sap), val=parseFloat(input.value)||0;
+  if(val>0 && Math.abs(val-sap)>0.5){
+    input.classList.add('modified');
+    customRates[mat]=val;
+  } else {
+    input.classList.remove('modified');
+    delete customRates[mat];
+  }
+}
+
+function saveRates(){
+  // Sync all inputs first
+  document.querySelectorAll('.rate-input').forEach(input=>{
+    const mat=input.dataset.mat, val=parseFloat(input.value)||0;
+    const sap=parseFloat(input.dataset.sap);
+    if(val>0 && Math.abs(val-sap)>0.5) customRates[mat]=val;
+    else delete customRates[mat];
+  });
+  saveRateLS();
+  showAlert(`Run rates saved — ${Object.keys(customRates).length} override(s) active.`);
+  renderRatesTab();
+}
+
+function resetRate(mat){
+  delete customRates[mat];
+  saveRateLS();
+  renderRatesTab();
+}
+
+function resetAllRates(){
+  customRates={};
+  saveRateLS();
+  showAlert('All rates reset to SAP defaults.', 'info');
+  renderRatesTab();
+}
+function renderPills(containerId, onSelect){
+  const el=document.getElementById(containerId); if(!el) return;
+  el.innerHTML='';
+  Object.entries(allLines).forEach(([code,line])=>{
+    const active=code===activeLine, color=lc(lineIdx[code]);
+    const div=document.createElement('div');
+    div.className='pill'+(active?' active':'');
+    div.textContent=line.desc||code;
+    if(active) div.style.background=color;
+    div.addEventListener('click',()=>onSelect(code));
+    el.appendChild(div);
+  });
+}
+
+function renderLivePills(){
+  const el=document.getElementById('livePills'); if(!el) return;
+  el.innerHTML=''; el.style.cssText='display:flex;flex-wrap:wrap;gap:5px;align-items:center';
+  const grouped={}, ungrouped=[];
+  Object.entries(allLines).forEach(([code,line])=>{
+    let found=false;
+    Object.entries(LINE_GROUPS).forEach(([grp,members])=>{ if(members.includes(code)){ if(!grouped[grp]) grouped[grp]=[]; grouped[grp].push([code,line]); found=true; } });
+    if(!found) ungrouped.push([code,line]);
+  });
+  function pill(code,line){
+    const active=code===activeLine, color=lc(lineIdx[code]);
+    const d=document.createElement('div');
+    d.className='pill'+(active?' active':'');
+    d.textContent=line.desc||code;
+    if(active) d.style.background=color;
+    d.addEventListener('click',()=>selectLiveLine(code));
+    return d;
+  }
+  function divider(){ const d=document.createElement('div'); d.style.cssText='width:1px;background:var(--ink-6);height:20px;align-self:center;margin:0 4px'; return d; }
+  let first=true;
+  Object.entries(grouped).forEach(([grp,items])=>{
+    if(!items.length) return;
+    if(!first) el.appendChild(divider()); first=false;
+    if(items.length>1){ const g=document.createElement('div'); g.style.cssText='font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-4);align-self:center;margin-right:2px'; g.textContent=grp; el.appendChild(g); }
+    items.forEach(([code,line])=>el.appendChild(pill(code,line)));
+  });
+  if(ungrouped.length){ if(!first) el.appendChild(divider()); ungrouped.forEach(([code,line])=>el.appendChild(pill(code,line))); }
+}
+
+function selectLiveLine(code){
+  activeLine=code;
+  refreshLive();
+  renderLivePills();
+}
+
+// ── Timeline zoom ─────────────────────────────────────────────────────────────
+const ZOOM_LEVELS = [10,16,24,40,60,80,120,180,280,480];
+const ZOOM_PRESETS = { overview:16, day:80, shift:280 };
+function setZoom(dir){
+  if(dir===0){ tlZoom=80; }
+  else {
+    const cur=ZOOM_LEVELS.reduce((b,z)=>Math.abs(z-tlZoom)<Math.abs(b-tlZoom)?z:b,ZOOM_LEVELS[0]);
+    const ci=ZOOM_LEVELS.indexOf(cur);
+    tlZoom=ZOOM_LEVELS[Math.max(0,Math.min(ZOOM_LEVELS.length-1,ci+dir))];
+  }
+  applyZoom();
+}
+function applyZoomPreset(name){ tlZoom=ZOOM_PRESETS[name]||80; applyZoom(); }
+function applyZoom(){
+  const lbl=document.getElementById('zoomLabel');
+  if(lbl) lbl.textContent=Math.round(900/tlZoom)+'h visible';
+  Object.entries(ZOOM_PRESETS).forEach(([n,px])=>{
+    const b=document.getElementById('zp-'+n);
+    if(b) b.classList.toggle('zoom-preset-active',tlZoom===px);
+  });
+  const scroll=document.getElementById('tlScroll');
+  const svgEl=document.getElementById('tlSvg');
+  const oldW=svgEl?parseFloat(svgEl.getAttribute('width'))||0:0;
+  const frac=scroll&&oldW>0?(scroll.scrollLeft+scroll.clientWidth/2)/oldW:0.5;
+  const line=activeLine?allLines[activeLine]:null;
+  if(!line) return;
+  renderTimeline(line,new Date(),lc(lineIdx[activeLine]));
+  const newW=svgEl?parseFloat(svgEl.getAttribute('width'))||0:0;
+  if(scroll&&newW>0) scroll.scrollLeft=Math.max(0,frac*newW-scroll.clientWidth/2);
+}
+// Ctrl+wheel zoom
+document.addEventListener('wheel',e=>{
+  if(!e.target.closest('#tlScroll')) return;
+  if(!e.ctrlKey&&!e.metaKey) return;
+  e.preventDefault(); setZoom(e.deltaY<0?1:-1);
+},{passive:false});
+
+// ── Drag-to-scroll timeline ───────────────────────────────────────────────────
+(function(){
+  let down=false,startX=0,sl=0,el=null;
+  document.addEventListener('mousedown',e=>{ const w=e.target.closest('.tl-scroll'); if(!w) return; down=true;el=w;startX=e.pageX-w.offsetLeft;sl=w.scrollLeft;w.style.cursor='grabbing'; });
+  document.addEventListener('mouseleave',()=>{ down=false; if(el) el.style.cursor='grab'; });
+  document.addEventListener('mouseup',()=>{ down=false; if(el) el.style.cursor='grab'; });
+  document.addEventListener('mousemove',e=>{ if(!down||!el) return; e.preventDefault(); el.scrollLeft=sl-(e.pageX-el.offsetLeft-startX); });
+})();
+
+// ── Timeline tooltip ──────────────────────────────────────────────────────────
+(function initTooltip(){
+  const tt = document.getElementById('tlTooltip');
+  if(!tt) return;
+
+  function showTip(e){
+    const bar = e.target.closest ? e.target.closest('.tl-bar') : null;
+    if(!bar){ tt.style.display='none'; return; }
+    const item = tlItemMap[bar.dataset.id];
+    if(!item){ tt.style.display='none'; return; }
+
+    const isCO=item.type==='co', isDown=item.type==='down', now=new Date();
+    const st=getStatus(item,now), p=getPct(item,now);
+    const rate=effectiveRate(item.matCode)||0;
+    const expUnits=!isCO&&!isDown&&rate?Math.min(item.qty||0,Math.round((now-item.start)/3600000*rate)):null;
+    const stColor=st==='done'?'#22c55e':st==='running'?'#60a5fa':'#9ca3af';
+    const stLabel=st==='done'?'Done':st==='running'?'Running':'Upcoming';
+
+    let html='';
+    if(isDown){
+      html=`<div class="tt-name" style="color:#ef9999">&#11015; Line down</div>
+        <div class="tt-row"><span>Start</span><strong>${fmtDT(item.start)}</strong></div>
+        <div class="tt-row"><span>End</span><strong>${fmtDT(item.end)}</strong></div>
+        <div class="tt-row"><span>Duration</span><strong>${fmtDur(item.end-item.start)}</strong></div>`;
+    } else if(isCO){
+      html=`<div class="tt-name">Changeover</div>
+        <div class="tt-row"><span>Start</span><strong>${fmtDT(item.start)}</strong></div>
+        <div class="tt-row"><span>End</span><strong>${fmtDT(item.end)}</strong></div>
+        <div class="tt-row"><span>Duration</span><strong>${fmtDur(item.end-item.start)}</strong></div>
+        ${item.cleanupEnd?`<div class="tt-row"><span>Cleanup ends</span><strong>${fmtTime(item.cleanupEnd)}</strong></div>`:''}
+        ${item.setupStart?`<div class="tt-row"><span>Setup starts</span><strong>${fmtTime(item.setupStart)}</strong></div>`:''}`;
+    } else {
+      html=`<div class="tt-name">${esc(item.label)}</div>
+        <div class="tt-row"><span>Order</span><strong>${esc(item.procOrder||'')}</strong></div>
+        ${item.batch
+          ?`<div class="tt-row"><span>Batch</span><strong style="color:#22c55e">${esc(item.batch)} ✓ Released</strong></div>`
+          :`<div class="tt-row"><span>Status</span><strong style="color:#9ca3af">Unreleased</strong></div>`}
+        <div class="tt-row"><span>Quantity</span><strong>${fmt(item.qty)} EA</strong></div>
+        ${item.qtyRem!=null&&item.qtyRem<item.qty?`<div class="tt-row"><span>Remaining</span><strong>${fmt(item.qtyRem)} EA</strong></div>`:''}
+        <div class="tt-row"><span>Start</span><strong>${fmtDT(item.start)}</strong></div>
+        <div class="tt-row"><span>End</span><strong>${fmtDT(item.end)}</strong></div>
+        <div class="tt-row"><span>Duration</span><strong>${fmtDur(item.end-item.start)}</strong></div>
+        ${rate?`<div class="tt-row"><span>Run rate</span><strong>${fmt(rate)} EA/hr</strong></div>`:''}
+        ${st==='running'&&expUnits!=null?`<div class="tt-row"><span>Expected now</span><strong>${fmt(expUnits)} / ${fmt(item.qty)}</strong></div>`:''}
+        <span class="tt-badge" style="background:${stColor}22;color:${stColor};border:1px solid ${stColor}44">${stLabel} · ${p}%</span>`;
+    }
+    tt.innerHTML=html;
+    tt.style.display='block';
+    posTip(e);
+  }
+
+  function posTip(e){
+    const pad=14, tw=tt.offsetWidth||260, th=tt.offsetHeight||120;
+    let x=e.clientX+14, y=e.clientY-th/2;
+    if(x+tw>window.innerWidth-pad)  x=e.clientX-tw-14;
+    if(y<pad)                        y=pad;
+    if(y+th>window.innerHeight-pad)  y=window.innerHeight-th-pad;
+    tt.style.left=x+'px'; tt.style.top=y+'px';
+  }
+
+  document.addEventListener('mouseover',  showTip);
+  document.addEventListener('mousemove',  e=>{ if(tt.style.display==='block') posTip(e); });
+  document.addEventListener('mouseout',   e=>{ if(!e.relatedTarget||!e.relatedTarget.closest||!e.relatedTarget.closest('.tl-bar')) tt.style.display='none'; });
+})();
+
+</script>
+</body>
+</html>
